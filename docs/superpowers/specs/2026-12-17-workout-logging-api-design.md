@@ -1,12 +1,12 @@
 # Workout Logging API — Design
 
-Status: draft for approval · 2026-12-17
+Status: approved · 2026-12-17
 
 ## 1. Intent
 
-A take-home for a senior backend role at Everfit: a REST API that lets coaches log client workouts, browse history and see personal records (PRs). The graders read the code, the git log, the README and `AI_WORKFLOW.md`, and the author must be able to explain and extend every part in an interview. So the aim is **every requirement met, with clear and defensible decisions**, not the most features.
+Coaches on a fitness coaching platform build workout programs for their clients and need to see how each client is progressing. This service is the backend for that: client apps log the exercises and sets a client performed, coaches browse a client's training history, and both see personal records (PRs) and how they moved from one period to the next.
 
-The full requirement list is in `Everfit_Test for Backend Engineer.pdf`. This doc records how it will be met.
+The service has to stay fast for clients with years of history, accept weights in whichever unit the client trains in, and let the product team change exercise metadata (such as muscle groups) without a code release.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -14,14 +14,14 @@ The full requirement list is in `Everfit_Test for Backend Engineer.pdf`. This do
 - Log workouts in bulk (several exercises per request); kg and lb, normalized to kg and stored alongside the original.
 - History filtered by partial exercise name, date range and muscle group; returned in a requested unit; cursor-paginated.
 - PRs per user and exercise: heaviest set, highest-volume set, best Epley 1RM, each with its date; this period vs a previous one.
-- Graceful handling of every edge case the brief lists, with one error shape.
-- Fast with 50,000+ entries per user, shown with a seed script and measured timings.
-- `docker compose up` runs everything.
+- Bad input is rejected with clear, field-level errors in one consistent shape; empty results are not errors.
+- Fast with 50,000+ entries per user, verified with a seed script and measured timings.
+- `docker compose up` runs the service and its database locally.
 
-**Non-goals**: authentication (userId is a path parameter), editing or deleting entries, a user table, a UI, request idempotency keys (listed under "at scale").
+**Non-goals**: authentication (handled upstream; userId is a path parameter), editing or deleting entries, a user table, a UI, request idempotency keys (listed under "at scale").
 
 **Anti-goals** (failures even if the endpoints work)
-- One giant commit, or code the author can't explain.
+- Clever code a new team member can't follow or safely extend.
 - Unit or muscle group knowledge scattered through business logic.
 - Validation errors that are vague or come in different shapes.
 - Offset pagination or full scans that slow down as history grows.
@@ -43,7 +43,7 @@ The full requirement list is in `Everfit_Test for Backend Engineer.pdf`. This do
 
 Why A: PRs are filtering plus "top 1 by X" over one user's sets for one exercise, which fits SQL with a composite index. Writes are plain inserts, so concurrent logs never conflict.
 
-## 5. Decisions made with the user
+## 5. Key decisions
 
 1. **Database:** PostgreSQL, PRs computed on read (approach A).
 2. **Dates are calendar days.** `date` is a local `YYYY-MM-DD` stored as a Postgres `DATE`, with no time and no timezone. A workout logged for Monday is always Monday.
@@ -183,8 +183,8 @@ All responses are JSON. Weights in responses carry their unit.
   "change":   { "maxWeight": 5, "maxVolume": -40, "bestEstimated1RM": 2.5 },
   "message": null }
 ```
-- A period with no sets has `records: null`, and `change` is `null` for that metric. An exercise the user never logged, or one that doesn't exist, returns `200` with every record `null` and `message: "No sets logged for this exercise"`, not `404`.
-- **Epley is applied as the brief gives it:** `weight × (1 + reps/30)`, including 1-rep sets, so a 1-rep set's estimated 1RM is 3.3% above its weight. The README notes this.
+- A period with no sets has `records: null`, and `change` is `null` for that metric. An exercise the client never logged, or one that doesn't exist, returns `200` with every record `null` and `message: "No sets logged for this exercise"`, not `404`.
+- **Epley:** `weight × (1 + reps/30)`, applied to every set including 1-rep sets, so a 1-rep set's estimated 1RM is 3.3% above its weight. The README notes this.
 
 **`GET /exercises`**: lists the catalog (optional `search`, `muscleGroup`), so clients can discover names.
 
@@ -224,27 +224,27 @@ All responses are JSON. Weights in responses carry their unit.
 
 ### 6.10 Testing
 
-- **Unit (no DB):** unit conversion and round-trip, Epley/volume/max calculations, tie-breaking, name normalization, cursor encode/decode, the period resolver for this month vs last month (fixed `Clock`, including January → December of the previous year and month-length edges), and Zod schemas for every edge case in the brief.
+- **Unit (no DB):** unit conversion and round-trip, Epley/volume/max calculations, tie-breaking, name normalization, cursor encode/decode, the period resolver for this month vs last month (fixed `Clock`, including January → December of the previous year and month-length edges), and Zod schemas for every invalid-input case in §6.5–6.6.
 - **Integration (real Postgres via Testcontainers):** each endpoint end to end. Covers bulk all-or-nothing rollback, mixed units, partial-match filters, muscle group filter, cursor walk with no duplicates or gaps, empty results with message, PR comparison, concurrent writes, and the error shape.
 - Test design over coverage: each test names the behavior it protects.
 
-### 6.11 Deliverables
+### 6.11 Documentation
 
 - `README.md`: architecture diagram (Mermaid), setup, API reference with error codes, schema and indexing rationale, timezone strategy and its trade-offs, performance numbers, trade-offs and changes at scale.
-- `AI_WORKFLOW.md`: tools and their uses, at least 2 cases of wrong or suboptimal AI output and the fix, at least 1 rejected suggestion, prompting strategy. Notes are collected during the work, not invented afterwards.
+- `AI_WORKFLOW.md`: how AI tools were used to build the service: which tools and for what, cases where AI output was wrong or suboptimal and how it was fixed, suggestions that were rejected and why, and the prompting approach. Written from notes kept during the work.
 - Small, meaningful commits throughout.
 
-## 7. Calls made by Claude (please check)
+## 7. Further decisions
 
 1. **Drizzle ORM + `pg`** for typed SQL and migrations, rather than Prisma (weak on `numeric`, generated columns and hand-tuned queries) or TypeORM (heavier, decorator-based).
-2. **PR endpoint takes `?exercise=<name>`**, not an id in the path, so you can call it with a name you know.
+2. **PR endpoint takes `?exercise=<name>`**, not an id in the path, so clients can call it with the name they logged.
 3. **Unknown or never-logged exercise returns 200 with null records**, consistent with "no data is not an error".
 4. **Default comparison is this month to date vs all of last month**, not the same number of days.
-5. **Epley is applied literally for 1-rep sets**, as the brief writes it.
+5. **Epley is applied to 1-rep sets too**, so their estimated 1RM is 3.3% above the weight lifted; the README documents this.
 6. **Validation limits:** reps 1–1000, weight 0–1000 kg-equivalent, 1–50 sets, 1–100 entries, dates no later than tomorrow.
 7. **Jest** (the NestJS default) for tests, with Testcontainers for Postgres.
 8. **Global exercise catalog**, shared by all users. Free-text exercises from one user become visible in `/exercises`.
 
-## 8. Left to the builder
+## 8. Left to implementation
 
 File layout inside modules, exact log field names, Mermaid diagram details, seed data distribution, and the wording of error messages.
