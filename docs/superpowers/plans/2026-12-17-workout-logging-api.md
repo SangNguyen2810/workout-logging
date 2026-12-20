@@ -259,11 +259,11 @@ expect(normalizeExerciseName('Ｂench Press')).toBe('bench press'); // full-widt
 - Test: `src/common/dates.spec.ts`, `src/common/clock.spec.ts`, `src/personal-records/periods.spec.ts`
 
 **Interfaces:**
-- Produces (`dates.ts`): `type IsoDate = string`; `isValidIsoDate(s: string): boolean` (rejects `2026-02-30`, `2026-2-3`, `2026-13-01`); `addDays(d: IsoDate, n: number): IsoDate`; `startOfMonth(d)`, `endOfMonth(d)`, `startOfPreviousMonth(d)`, `endOfPreviousMonth(d)`: all `IsoDate`; `isValidTimeZone(tz: string): boolean` (`try { new Intl.DateTimeFormat('en-US', { timeZone: tz }) } catch`); `localDate(instant: Date, timeZone: string): IsoDate` using `Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })`; `UTC_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/` and `parseUtcInstant(s: string): Date | null` (null unless it matches the regex, the date part passes `isValidIsoDate`, and `Date.parse` succeeds).
-- Produces (`clock.ts`): `interface Clock { now(): Date; today(timeZone: string): IsoDate }`; `CLOCK` token; `class SystemClock implements Clock` (`today` = `localDate(this.now(), timeZone)`). Provided globally from `AppModule`. Tests override it with a fixed clock.
+- Produces (`dates.ts`): `type IsoDate = string`; `isValidIsoDate(s: string): boolean` (rejects `2026-02-30`, `2026-2-3`, `2026-13-01`); `addDays(d: IsoDate, n: number): IsoDate`; `startOfMonth(d)`, `endOfMonth(d)`, `startOfPreviousMonth(d)`, `endOfPreviousMonth(d)`: all `IsoDate`; `isValidTimeZone(tz: string): boolean` (must start with a letter, then `try { new Intl.DateTimeFormat('en-US', { timeZone: tz }) } catch`; raw offsets like `+07:00` are rejected because `Intl` accepts them but Postgres `AT TIME ZONE` reads them with the POSIX sign, as UTC-7); `localDate(instant: Date, timeZone: string): IsoDate` using `Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })`; `UTC_INSTANT_RE = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,3})?Z$/` (real clock values only: `Date.parse` would accept `T24:00:00Z` as the next midnight) and `parseUtcInstant(s: string): Date | null` (null unless it matches the regex, the date part passes `isValidIsoDate`, and `Date.parse` succeeds).
+- Produces (`clock.ts`): `interface Clock { now(): Date; today(timeZone: string): IsoDate }`; `CLOCK` token; `class SystemClock implements Clock` (`today` = `localDate(this.now(), timeZone)`). Provided by a global `ClockModule` imported in `AppModule`. Tests override it with a fixed clock.
 - Produces (`periods.ts`): `type DateRange = { from: IsoDate; to: IsoDate }`; `resolvePeriods(q: { from?: IsoDate; to?: IsoDate; compareFrom?: IsoDate; compareTo?: IsoDate }, today: IsoDate): { current: DateRange; previous: DateRange | null }`. Rules per spec §6.5: with no dates, current = start of this month → today and previous = all of last month; with `from`/`to` only, previous = null; with all four, both as given. Pair and range-order validation lives in the Zod schema (Task 12), not here.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```ts
 // periods.spec.ts
@@ -290,9 +290,9 @@ expect(new SystemClock().today('UTC')).toBe('2026-12-17');
 expect(new SystemClock().today('Asia/Ho_Chi_Minh')).toBe('2026-12-18');
 ```
 
-- [ ] **Step 2:** Run `npm test -- dates clock periods` → FAIL.
-- [ ] **Step 3:** Implement. Day math parses `YYYY-MM-DD` into UTC `Date.UTC(y, m - 1, d)` and formats back with `toISOString().slice(0, 10)`.
-- [ ] **Step 4:** Run → PASS.
+- [x] **Step 2:** Run `npm test -- dates clock periods` → FAIL.
+- [x] **Step 3:** Implement. Day math parses `YYYY-MM-DD` into UTC `Date.UTC(y, m - 1, d)` and formats back with `toISOString().slice(0, 10)`.
+- [x] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Ask, then commit: `[Feat] Add date and timezone helpers, clock and comparison periods`.
 
 ### Task 6: Errors, validation pipe and exception filter

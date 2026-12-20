@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
+import { ClockModule } from './common/clock.js';
 import { validateEnv, type Env } from './config/env.schema.js';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
@@ -36,6 +37,7 @@ function requestId(req: IncomingMessage, res: ServerResponse): string {
         },
       }),
     }),
+    ClockModule,
     DatabaseModule,
     HealthModule,
   ],
