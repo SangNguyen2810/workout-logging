@@ -204,9 +204,9 @@ it('rejects an entry for a user that does not exist', async () => {
 
 **Interfaces:**
 - Produces: `UNITS = { kg: { toKg: 1 }, lb: { toKg: 0.45359237 } } as const`; `type Unit = keyof typeof UNITS`; `UNIT_CODES: [Unit, ...Unit[]]` (for `z.enum`); `BASE_UNIT: Unit = 'kg'`, the storage unit and default (a test asserts `UNITS[BASE_UNIT].toKg === 1`).
-- Produces: `class UnitConverter` (injectable, exported by `UnitsModule`) with `toKg(weight: number, unit: Unit): number`, `fromKg(weightKg: number, unit: Unit): number`, and `present(stored: { weight: number; unit: Unit; weightKg: number }, target: Unit | undefined): { weight: number; unit: Unit }` (returns the stored weight unchanged when `target` is undefined or equals `stored.unit`, otherwise `round2(fromKg(weightKg, target))`). Also `round2(n: number): number`.
+- Produces: `class UnitConverter` (injectable, exported by `UnitsModule`) with `toKg(weight: number, unit: Unit): number`, `fromKg(weightKg: number, unit: Unit): number`, and `present(stored: { weight: number; unit: Unit; weightKg: number }, target: Unit | undefined): { weight: number; unit: Unit }` (returns the stored weight unchanged when `target` is undefined or equals `stored.unit`, otherwise `round2(fromKg(weightKg, target))`). Also `round2(n: number): number`, rounding half away from zero for negative values too (PR `change` can be negative) and never returning `-0`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```ts
 expect(c.toKg(100, 'lb')).toBeCloseTo(45.359237, 6);
@@ -220,9 +220,9 @@ it('every registered unit round-trips', () => {
 });
 ```
 
-- [ ] **Step 2:** Run `npm test -- unit-converter` → FAIL.
-- [ ] **Step 3:** Implement. `round2` must round half away from zero correctly for values like 0.125 (use `Math.round((n + Number.EPSILON) * 100) / 100`).
-- [ ] **Step 4:** Run → PASS.
+- [x] **Step 2:** Run `npm test -- unit-converter` → FAIL.
+- [x] **Step 3:** Implement. `round2` must round half away from zero correctly for values like 0.125 (use `Math.round((n + Number.EPSILON) * 100) / 100`).
+- [x] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Ask, then commit: `[Feat] Add unit registry and converter`.
 
 ### Task 4: PR math and exercise name normalization
