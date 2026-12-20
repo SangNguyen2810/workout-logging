@@ -8,7 +8,7 @@
 
 **Tech Stack:** Node 22, NestJS 12 (Express), TypeScript strict, PostgreSQL 17, Drizzle ORM + drizzle-kit + `pg`, Zod 4, nestjs-pino, @nestjs/config, @nestjs/terminus, Jest + Supertest + @testcontainers/postgresql.
 
-**Spec:** `docs/superpowers/specs/2026-12-17-workout-logging-api-design.md`. Date and time decisions: `docs/engineering/0001-date-time-storage.md`, `docs/engineering/0002-performed-at.md`. Muscle group storage: `docs/engineering/0003-muscle-groups.md`.
+**Spec:** `docs/superpowers/specs/2026-12-17-workout-logging-api-design.md`. Date and time decisions: `docs/engineering/0001-date-time-storage.md`, `docs/engineering/0002-performed-at.md`. Muscle group storage: `docs/engineering/0003-muscle-groups.md`. Idempotent logging: `docs/engineering/0004-idempotent-logging.md`.
 
 ## Global Constraints
 
@@ -16,14 +16,15 @@
 - TypeScript `strict: true`. No `any` in `src/`.
 - Every stored time is a Postgres `timestamptz`. There is no `DATE` column. Instants on the wire are strict UTC ISO 8601 strings ending in `Z`; offsets are rejected.
 - Local days (`date` in responses; `from`/`to`/`compareFrom`/`compareTo` filters) are `YYYY-MM-DD` strings in the user's timezone, computed on read. Day arithmetic parses them as UTC midnight (`Date.UTC(y, m - 1, d)`), so the server's own timezone never matters. Never build a JS `Date` from user input in local time.
-- Day ranges become UTC bounds in SQL: `performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to + 1)::timestamp AT TIME ZONE $tz)`. No JS timezone library.
+- Day ranges become UTC bounds in SQL: `performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::date + 1)::timestamp AT TIME ZONE $tz)`. No JS timezone library.
 - "Now" and "today" come only from the injected `Clock`: `now()` and `today(timeZone)`. There is no server timezone setting.
 - Every workout and PR route loads the user first (`404 NOT_FOUND` if missing) and uses `user.timezone`.
-- Units are defined only in `src/units/units.registry.ts`. No other file may name `kg` or `lb` in logic (tests and the catalog config excepted).
+- Units are defined only in `src/units/units.registry.ts`. No other file may name `kg` or `lb` in logic (tests and the catalog config excepted). Defaults use `BASE_UNIT` from the registry.
 - Muscle groups come only from `config/exercises.json` via the catalog, stored in `muscle_groups` and `exercise_muscle_groups`; no muscle group codes or exercise names in business logic.
 - API weights are rounded to 2 decimals; stored values are never rounded. If the requested unit equals the stored unit, return the stored `weight` unchanged.
 - Ids are numbers internally (Drizzle `bigint({ mode: 'number' })`) and strings in JSON.
 - Every error response has the shape `{ statusCode, error, message, details, requestId }`.
+- Every success response puts its payload under `data`, with `message` beside it where the spec has one.
 - Unit tests: `src/**/*.spec.ts`, run by `npm test`. Integration tests: `test/**/*.e2e-spec.ts`, run by `npm run test:e2e` (requires Docker).
 - Commits: the subject is `[Type] Short summary` (e.g. `[Feat] Add unit registry`); no attribution trailers. Ask the user before every commit.
 - Repo text reads as a real product: no references to tests of the author, interviews or assignments.
@@ -38,6 +39,8 @@
 5. **Mixed units in PRs:** 100 lb (45.36 kg) must not beat 60 kg for max weight, because comparison is on `weight_kg`. Test in Task 12.
 6. **Day boundary by timezone:** a workout at `2026-11-30T18:00:00Z` belongs to 2026-12-01 for an `Asia/Ho_Chi_Minh` user (so it's in December's PRs and a `from=2026-12-01` history filter) but to 2026-11-30 for a `Europe/London` user. Tests in Tasks 10, 11 and 12.
 7. **Timezone change:** after `PATCH /users/:userId` changes the timezone, history and PRs report days in the new timezone with no data change. Test in Task 11.
+8. **Muscle group filter right after startup:** the first `muscleGroup=chest` request after boot returns `200`, so filters never validate against a list captured before the catalog synced. Tests in Tasks 7 and 11.
+9. **Retries:** the same request sent twice with one `Idempotency-Key`, including concurrently, saves once and returns the same body. Test in Task 10.
 
 ---
 
@@ -114,7 +117,7 @@ Dockerfile, docker-compose.yml, .env.example, README.md, AI_WORKFLOW.md
 - Produces: `envSchema` (Zod) and `type Env = z.infer<typeof envSchema>` with `DATABASE_URL: string`, `PORT: number` (default 3000), `LOG_LEVEL` (`fatal|error|warn|info|debug|trace`, default `info`), `EXERCISE_CATALOG_PATH` (default `config/exercises.json`). `validateEnv(raw: Record<string, unknown>): Env` throws with every invalid key listed.
 - Produces: `ConfigService<Env, true>` available globally.
 
-- [ ] **Step 1:** Scaffold with `npx @nestjs/cli@12 new . --package-manager npm --skip-git --strict`, then remove the sample controller/service/spec. Add `"engines": { "node": ">=22" }`. Add `.gitignore` entries for `node_modules`, `dist`, `.env`, `coverage`, and `*.pdf`.
+- [ ] **Step 1:** Scaffold with `npx @nestjs/cli@12 new . --package-manager npm --skip-git --strict`, then remove the sample controller/service/spec. Add `"engines": { "node": ">=22" }`. Merge `.gitignore`: keep the existing `*.pdf` line and add `node_modules`, `dist`, `.env` and `coverage`.
 - [ ] **Step 2:** Install `zod @nestjs/config nestjs-pino pino-http @nestjs/terminus`, dev `pino-pretty`.
 - [ ] **Step 3: Write the failing test** `src/config/env.schema.spec.ts`:
 
@@ -147,10 +150,10 @@ it('lists every invalid key', () => {
 - Test: `test/schema.e2e-spec.ts`
 
 **Interfaces:**
-- Produces tables per spec §6.2: `users`, `exercises`, `muscleGroups`, `exerciseMuscleGroups`, `workoutEntries`, `workoutSets` (Drizzle exports). `exercises` has no muscle group column. Every time column is `timestamp({ withTimezone: true, mode: 'date' })`; `users.timezone` defaults to `'Asia/Ho_Chi_Minh'`; `workout_entries.user_id` references `users.id`. `weight`, `weightKg`, `volumeKg`, `e1rmKg` are `numeric({ mode: 'number' })`; `volumeKg` and `e1rmKg` are `.generatedAlwaysAs(sql\`…\`)` exactly as in the spec. The pg_trgm extension and the GIN trigram index on `exercises.normalized_name` go in a hand-written migration step if drizzle-kit can't express them.
+- Produces tables per spec §6.2: `users`, `exercises`, `muscleGroups`, `exerciseMuscleGroups`, `workoutEntries`, `workoutSets`, `idempotencyKeys` (Drizzle exports). `exercises` has no muscle group column and has `inCatalog` (`boolean NOT NULL DEFAULT false`). Every time column is `timestamp({ withTimezone: true, mode: 'date' })`; `users.timezone` defaults to `'Asia/Ho_Chi_Minh'`; `workout_entries.user_id` references `users.id`. `weight`, `weightKg`, `volumeKg`, `e1rmKg` are `numeric({ mode: 'number' })`; `volumeKg` and `e1rmKg` are `.generatedAlwaysAs(sql\`…\`)` exactly as in the spec. The pg_trgm extension and the GIN trigram index on `exercises.normalized_name` go in a hand-written migration step if drizzle-kit can't express them. So does the PR index's `INCLUDE (weight_kg, volume_kg, e1rm_kg, reps, weight, unit, id)` clause.
 - Produces: `DRIZZLE` injection token; `type Db = NodePgDatabase<typeof schema>`; `type Tx` (the transaction type of `Db`).
-- Produces: `runMigrations(databaseUrl: string): Promise<void>` in `src/database/migrate.ts`, also runnable as `node dist/database/migrate.js`.
-- Produces (test support): Jest `globalSetup` starts one `PostgreSqlContainer('postgres:17-alpine')`, runs `runMigrations`, writes the URL to `process.env.DATABASE_URL`; `resetDb(db: Db): Promise<void>` runs `TRUNCATE workout_sets, workout_entries, exercise_muscle_groups, muscle_groups, exercises, users RESTART IDENTITY CASCADE` (e2e suites with a running app call `catalog.sync()` afterwards to restore the catalog); `insertUser(db, id, timezone?)` creates a test user.
+- Produces: `runMigrations(databaseUrl: string): Promise<void>` in `src/database/migrate.ts`. It opens one `pg.Client`, takes `pg_advisory_lock(<fixed migrations key>)`, runs the Drizzle migrator on that client, then unlocks and closes, so instances starting together migrate one at a time. Also runnable as `node dist/database/migrate.js`.
+- Produces (test support): Jest `globalSetup` starts one `PostgreSqlContainer('postgres:17-alpine')`, runs `runMigrations`, writes the URL to `process.env.DATABASE_URL`; `resetDb(db: Db): Promise<void>` runs `TRUNCATE idempotency_keys, workout_sets, workout_entries, exercise_muscle_groups, muscle_groups, exercises, users RESTART IDENTITY CASCADE` (e2e suites with a running app call `catalog.sync()` afterwards to restore the catalog); `insertUser(db, id, timezone?)` creates a test user.
 
 - [ ] **Step 1:** Install `drizzle-orm pg`, dev `drizzle-kit @types/pg @testcontainers/postgresql supertest @types/supertest`.
 - [ ] **Step 2: Write the failing test** `test/schema.e2e-spec.ts`:
@@ -188,7 +191,7 @@ it('rejects an entry for a user that does not exist', async () => {
 - [ ] **Step 4:** Write `schema.ts` with every column, constraint and index from spec §6.2; run `npx drizzle-kit generate`; add the pg_trgm extension and trigram index to the migration; implement `runMigrations` and `DatabaseModule` (a `pg.Pool` from `DATABASE_URL`, closed in `onApplicationShutdown`).
 - [ ] **Step 5:** Run `npm run test:e2e -- schema` → PASS.
 - [ ] **Step 6:** Add a `postgres:17-alpine` service with a `pg_isready` healthcheck and a named volume to `docker-compose.yml`. Add the DB ping to `/health`.
-- [ ] **Step 7:** Verify `docker compose up -d postgres && npm run build && node dist/database/migrate.js` succeeds; `\d workout_sets` in psql shows the generated columns, `performed_at timestamptz` and both indexes.
+- [ ] **Step 7:** Verify `docker compose up -d postgres && npm run build && node dist/database/migrate.js` succeeds; `\d workout_sets` in psql shows the generated columns, `performed_at timestamptz` and both indexes, the PR index with its `INCLUDE` columns.
 - [ ] **Step 8:** Ask, then commit: `[Feat] Add PostgreSQL schema, migrations and test database`.
 
 ## Phase 2 — Domain core (no framework, no database)
@@ -200,7 +203,7 @@ it('rejects an entry for a user that does not exist', async () => {
 - Test: `src/units/unit-converter.spec.ts`
 
 **Interfaces:**
-- Produces: `UNITS = { kg: { toKg: 1 }, lb: { toKg: 0.45359237 } } as const`; `type Unit = keyof typeof UNITS`; `UNIT_CODES: [Unit, ...Unit[]]` (for `z.enum`).
+- Produces: `UNITS = { kg: { toKg: 1 }, lb: { toKg: 0.45359237 } } as const`; `type Unit = keyof typeof UNITS`; `UNIT_CODES: [Unit, ...Unit[]]` (for `z.enum`); `BASE_UNIT: Unit = 'kg'`, the storage unit and default (a test asserts `UNITS[BASE_UNIT].toKg === 1`).
 - Produces: `class UnitConverter` (injectable, exported by `UnitsModule`) with `toKg(weight: number, unit: Unit): number`, `fromKg(weightKg: number, unit: Unit): number`, and `present(stored: { weight: number; unit: Unit; weightKg: number }, target: Unit | undefined): { weight: number; unit: Unit }` (returns the stored weight unchanged when `target` is undefined or equals `stored.unit`, otherwise `round2(fromKg(weightKg, target))`). Also `round2(n: number): number`.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -303,7 +306,7 @@ expect(new SystemClock().today('Asia/Ho_Chi_Minh')).toBe('2026-12-18');
 - Produces: `class AppError extends Error { constructor(statusCode: number, code: string, message: string, details?: ErrorDetail[]) }`; `type ErrorDetail = { path: string; code: string; message: string }`; `class ValidationError extends AppError` (400, `VALIDATION_ERROR`, message `Request validation failed`); `class NotFoundError extends AppError` (404, `NOT_FOUND`, e.g. `User not found`); `class ConflictError extends AppError` (409, `CONFLICT`).
 - Produces: `class ZodValidationPipe implements PipeTransform` constructed with a `ZodType`; returns parsed data; on failure throws `ValidationError` with one detail per Zod issue. `path` is formatted like `entries[2].sets[0].weight` (numeric segments as `[n]`).
 - Produces: `AllExceptionsFilter` mapping: `AppError` → its own fields; Nest `HttpException` 404 → `NOT_FOUND`; Express body parser `entity.parse.failed` → 400 `VALIDATION_ERROR` "Malformed JSON body"; `entity.too.large` → 413 `PAYLOAD_TOO_LARGE`; anything else → 500 `INTERNAL_ERROR` "Internal server error" (logs the error with stack at `error`). `requestId` comes from `req.id`. For `ValidationError` it logs one `warn` line: `{ event: 'validation_failed', userId: req.params.userId ?? null, method, route: req.route?.path ?? req.path, issues: details.map(({ path, code }) => ({ path, code })) }`. The body is never logged.
-- Produces: `encodeCursor(c: { performedAt: Date; id: number }): string` (base64url JSON, instant as ISO `Z` string) and `decodeCursor(s: string): { performedAt: Date; id: number }`, which throws `ValidationError` with path `cursor` for anything malformed (bad base64, bad JSON, an instant `parseUtcInstant` rejects, non-positive or non-integer id).
+- Produces: `cursorFilterKey(f: { exercise?: string; muscleGroup?: string; from?: IsoDate; to?: IsoDate }): string` (the first 16 hex characters of SHA-256 over the filters as JSON with sorted keys, absent filters omitted); `encodeCursor(c: { performedAt: Date; id: number }, filterKey: string): string` (base64url JSON, instant as ISO `Z` string, key as `f`) and `decodeCursor(s: string, filterKey: string): { performedAt: Date; id: number }`, which throws `ValidationError` with path `cursor` for anything malformed (bad base64, bad JSON, an instant `parseUtcInstant` rejects, non-positive or non-integer id) and, with message `cursor does not match the current filters`, when `f` differs from `filterKey`.
 
 - [ ] **Step 1: Write the failing tests:**
 
@@ -320,9 +323,12 @@ expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('secret-body-value'
 expect(filterOf(new Error('boom'))).toMatchObject({ statusCode: 500, error: 'INTERNAL_ERROR', message: 'Internal server error' });
 // cursor
 const at = new Date('2026-12-16T23:00:00.000Z');
-expect(decodeCursor(encodeCursor({ performedAt: at, id: 42 }))).toEqual({ performedAt: at, id: 42 });
+const key = cursorFilterKey({ exercise: 'bench' });
+expect(decodeCursor(encodeCursor({ performedAt: at, id: 42 }, key), key)).toEqual({ performedAt: at, id: 42 });
+expect(() => decodeCursor(encodeCursor({ performedAt: at, id: 42 }, key), cursorFilterKey({}))).toThrow(ValidationError);
+expect(cursorFilterKey({ exercise: 'bench', from: '2026-12-01' })).toBe(cursorFilterKey({ from: '2026-12-01', exercise: 'bench' }));
 for (const bad of ['', 'not-base64!', encodeB64('{}'), encodeB64('{"performedAt":"2026-02-30T00:00:00Z","id":1}'), encodeB64('{"performedAt":"2026-12-16T23:00:00+07:00","id":1}'), encodeB64('{"performedAt":"2026-01-01T00:00:00Z","id":-1}')])
-  expect(() => decodeCursor(bad)).toThrow(ValidationError);
+  expect(() => decodeCursor(bad, key)).toThrow(ValidationError);
 ```
 
 - [ ] **Step 2:** Run `npm test -- zod-validation all-exceptions cursor` → FAIL.
@@ -344,24 +350,29 @@ for (const bad of ['', 'not-base64!', encodeB64('{}'), encodeB64('{"performedAt"
 - Produces: `type MuscleGroup = { code: string; name: string }`; `type CatalogFile = { muscleGroups: MuscleGroup[]; exercises: CatalogEntry[] }`.
 - Produces: `loadCatalogFile(path: string): CatalogFile`, which validates the file with Zod: group codes unique and matching `^[a-z][a-z_]{0,39}$`; every exercise's codes listed in `muscleGroups`; exercise names unique after normalizing; no alias equal to another exercise's name or alias. Throws with the file path and problem on failure; the app refuses to start.
 - Produces: `ExerciseCatalogService` with:
-  - `onApplicationBootstrap()`: loads the file and calls `sync()`.
-  - `sync(): Promise<void>`: one transaction that first takes `pg_advisory_xact_lock(<fixed catalog key>)`, then (1) upserts groups `ON CONFLICT (code) DO UPDATE SET name`, (2) upserts exercises `ON CONFLICT (normalized_name) DO UPDATE SET name`, (3) `DELETE FROM exercise_muscle_groups` and inserts the file's links in one multi-row insert, (4) deletes groups whose code isn't in the file. Then rebuilds the in-memory alias map `normalizedAlias → canonical normalizedName` and the group list.
+  - `onModuleInit()`: loads the file and calls `sync()`. Nest awaits it before initializing modules that import `ExercisesModule` and before the app listens, so the catalog is in the database and in memory before any request.
+  - `sync(): Promise<void>`: one transaction that first takes `pg_advisory_xact_lock(<fixed catalog key>)`, then (1) upserts groups `ON CONFLICT (code) DO UPDATE SET name`, (2) sets `in_catalog = false` on every exercise, then upserts the file's exercises with `in_catalog = true` (`ON CONFLICT (normalized_name) DO UPDATE SET name, in_catalog = true`), (3) `DELETE FROM exercise_muscle_groups` and inserts the file's links in one multi-row insert, (4) deletes groups whose code isn't in the file. Then rebuilds the in-memory alias map `normalizedAlias → canonical normalizedName` and the group list.
   - `muscleGroups(): MuscleGroup[]`: the in-memory list, ordered by name. `muscleGroupCodes(): string[]` for validation.
   - `canonicalName(name: string): string`: normalizes and resolves aliases.
   - `resolveOrCreate(tx: Tx, names: string[]): Promise<Map<string, ExerciseRow>>`, keyed by canonical normalized name. Missing rows are inserted with `ON CONFLICT DO NOTHING`, then all are re-selected in one query. Unknown exercises get no muscle group links and `name` = the trimmed input. `ExerciseRow.muscleGroups` is read with `array_agg(mg.code ORDER BY mg.code)` over a left join (empty array when there are none).
   - `findByName(name: string): Promise<ExerciseRow | null>`.
-  - `findIds(filter: { search?: string; muscleGroup?: string }): Promise<number[] | null>`: `null` when no filter is given (no restriction); otherwise matching ids (possibly empty). `search` uses `normalized_name ILIKE '%' || escaped || '%' ESCAPE '\'` with `%`, `_` and `\` escaped. `muscleGroup` selects `exercise_id` from `exercise_muscle_groups` joined to `muscle_groups` on `code`.
-- Produces: `buildMuscleGroupFilter(codes: readonly string[])`, a Zod schema for an optional `muscleGroup` that must be one of `codes` (message `muscleGroup must be one of: <codes, comma-separated>`). Schemas that take `muscleGroup` are built once at module init from `catalog.muscleGroupCodes()`.
-- Produces: `GET /exercises?search=&muscleGroup=` → `{ data: [{ id, name, muscleGroups }], message }`, ordered by name; `message` is `"No exercises found"` when empty; unknown `muscleGroup` → `400`.
+  - `findIds(filter: { search?: string; muscleGroup?: string }): Promise<number[] | null>`: `null` when no filter is given (no restriction); otherwise matching ids (possibly empty). `search` is first normalized with `normalizeExerciseName`, then matches `normalized_name ILIKE '%' || escaped || '%' ESCAPE '\'` (with `%`, `_` and `\` escaped) or any canonical exercise whose alias contains it (aliases are matched in memory and passed as `normalized_name = ANY($canonicals)`). `muscleGroup` selects `exercise_id` from `exercise_muscle_groups` joined to `muscle_groups` on `code`.
+- Produces: `buildMuscleGroupFilter(getCodes: () => readonly string[])`, a Zod schema for an optional `muscleGroup` that must be one of the codes `getCodes()` returns **when the request is validated** (message `muscleGroup must be one of: <codes, comma-separated>`). Schemas that take `muscleGroup` are built once with `() => catalog.muscleGroupCodes()`, so they never hold a list captured before the catalog synced, and they follow a re-sync.
+- Produces: `GET /exercises?search=&muscleGroup=` → `{ data: [{ id, name, muscleGroups }], message }`, only exercises with `in_catalog = true`, ordered by name; `message` is `"No exercises found"` when empty; unknown `muscleGroup` → `400`.
 - Produces: `GET /muscle-groups` → `{ data: MuscleGroup[] }`, ordered by name.
 
 - [ ] **Step 1: Write failing unit tests** for `loadCatalogFile`: a valid file parses; a duplicate name after normalizing (`"Squat"` and `" squat"`) throws mentioning the path; an alias colliding with another exercise throws; a duplicate group code throws; a code like `Quads` or `quads!` throws; an exercise naming a code not in `muscleGroups` (`"quad"`) throws naming the exercise and code.
-- [ ] **Step 2: Write failing integration tests** `test/exercises.e2e-spec.ts`:
+- [ ] **Step 2: Write failing integration tests** `test/exercises.e2e-spec.ts`. A `beforeEach` runs `resetDb(db)` then `catalog.sync()` with the default file, so a test that syncs a different file doesn't leak into later ones:
 
 ```ts
 it('syncs the catalog at startup', async () => {
   const res = await request(app).get('/exercises?muscleGroup=chest').expect(200);
   expect(res.body.data.map((e) => e.name)).toContain('Bench Press');
+});
+it('lists only catalog exercises, not ones clients typed in', async () => {
+  await db.transaction((tx) => catalog.resolveOrCreate(tx, ['My Secret Lift']));
+  const res = await request(app).get('/exercises?search=secret').expect(200);
+  expect(res.body.data).toEqual([]);
 });
 it('treats % and _ in search as literal characters', async () => {
   const res = await request(app).get('/exercises?search=%25').expect(200);
@@ -457,8 +468,9 @@ it('returns 404 for an unknown user', async () => {
 
 **Interfaces:**
 - Consumes: `UNIT_CODES`, `isValidIsoDate`, `parseUtcInstant`, `buildMuscleGroupFilter`, `Clock` (the future check takes `now` as a parameter).
-- Produces: `buildLogWorkoutsSchema(now: Date)` → `{ entries: Array<{ performedAt: Date; exerciseName: string; sets: Array<{ reps: number; weight: number; unit: Unit }> }> }` with limits from spec §6.5: entries 1–100, `exerciseName` trimmed 1–100 characters, sets 1–50, reps integer 1–1000, weight finite ≥ 0, weight converted to kg ≤ 1000, `performedAt` accepted by `parseUtcInstant` (message `performedAt must be a UTC timestamp like 2026-12-16T23:00:00Z`) and ≤ `now + 5 minutes` (message `performedAt cannot be in the future`); `buildHistoryQuerySchema(muscleGroupCodes: readonly string[])` → `{ exercise?: string (1–100); muscleGroup?: string (a known code); from?: IsoDate; to?: IsoDate; unit?: Unit; limit: number (1–100, default 20, coerced); cursor?: string }`, with a refinement that `from ≤ to` when both are present (path `to`). Unknown keys are rejected (`.strict()`).
+- Produces: `buildLogWorkoutsSchema(now: Date)` → `{ entries: Array<{ performedAt: Date; exerciseName: string; sets: Array<{ reps: number; weight: number; unit: Unit }> }> }` with limits from spec §6.5: entries 1–100, `exerciseName` trimmed 1–100 characters, sets 1–50, reps integer 1–1000, weight finite ≥ 0, weight converted to kg ≤ 1000, `performedAt` accepted by `parseUtcInstant` (message `performedAt must be a UTC timestamp like 2026-12-16T23:00:00Z`) ≥ `2000-01-01T00:00:00Z` (message `performedAt must be on or after 2000-01-01`) and ≤ `now + 5 minutes` (message `performedAt cannot be in the future`); `buildHistoryQuerySchema(getMuscleGroupCodes: () => readonly string[])` → `{ exercise?: string (1–100); muscleGroup?: string (a known code); from?: IsoDate; to?: IsoDate; unit?: Unit; limit: number (1–100, default 20, coerced); cursor?: string }`, with a refinement that `from ≤ to` when both are present (path `to`). Unknown keys are rejected (`.strict()`).
 - The unsupported unit message lists the valid units from the registry: `Unit must be one of: kg, lb`.
+- Produces: `idempotencyKeySchema`, an optional header value matching `/^[\x21-\x7E]{1,255}$/` (path `idempotency-key`).
 - Produces types: `type LogWorkoutsBody = z.infer<ReturnType<typeof buildLogWorkoutsSchema>>`, `type HistoryQuery = z.infer<ReturnType<typeof buildHistoryQuerySchema>>`.
 
 - [ ] **Step 1: Write the failing tests** as a table, each asserting the error `path` (use `ZodValidationPipe` to get formatted paths):
@@ -471,6 +483,7 @@ it('returns 404 for an unknown user', async () => {
 | `performedAt: '2026-12-17T06:00:00+07:00'` (offset) | `entries[0].performedAt` |
 | `performedAt: '2026-12-17'` (day only) | `entries[0].performedAt` |
 | `performedAt` = now + 6 minutes | `entries[0].performedAt` |
+| `performedAt: '1999-12-31T23:59:59Z'` | `entries[0].performedAt` |
 | `sets: []` | `entries[0].sets` / `too_small` |
 | `reps: -1`, `reps: 0`, `reps: 2.5` | `entries[0].sets[0].reps` |
 | `weight: -5` | `entries[0].sets[0].weight` |
@@ -480,7 +493,8 @@ it('returns 404 for an unknown user', async () => {
 | extra key `foo` | `foo` / `unrecognized_keys` |
 | history `from=2026-12-10&to=2026-12-01` | `to` |
 | history `limit=0`, `limit=101` | `limit` |
-| history `muscleGroup=chst` (codes `['chest', 'back']`) | `muscleGroup`, message `muscleGroup must be one of: back, chest` |
+| history `muscleGroup=chst` (codes `() => ['chest', 'back']`) | `muscleGroup`, message `muscleGroup must be one of: back, chest` |
+| `Idempotency-Key` empty, 256 characters, or containing a space | `idempotency-key` |
 
   Plus one valid body with mixed units parsing successfully, `performedAt` = now + 4 minutes accepted, and `limit` defaulting to 20.
 - [ ] **Step 2:** Run `npm test -- workouts.schemas` → FAIL.
@@ -491,15 +505,16 @@ it('returns 404 for an unknown user', async () => {
 ### Task 10: Log workouts (POST)
 
 **Files:**
-- Create: `src/workouts/workouts.repository.ts`, `src/workouts/workouts.service.ts`, `src/workouts/workouts.controller.ts`, `src/workouts/workouts.module.ts`
-- Test: `test/log-workouts.e2e-spec.ts`
+- Create: `src/workouts/workouts.repository.ts`, `src/workouts/workouts.service.ts`, `src/workouts/workouts.controller.ts`, `src/workouts/workouts.module.ts`, `src/workouts/idempotency.ts`
+- Test: `src/workouts/idempotency.spec.ts`, `test/log-workouts.e2e-spec.ts`
 
 **Interfaces:**
 - Consumes: `UsersService.requireUser`, `ExerciseCatalogService.resolveOrCreate`, `UnitConverter`, `buildLogWorkoutsSchema`, `localDate`, `CLOCK`.
 - Produces: `type WorkoutEntryView = { id: string; performedAt: string; date: IsoDate; exercise: { id: string; name: string; muscleGroups: string[] }; sets: Array<{ setNumber: number; reps: number; weight: number; unit: Unit }> }`. Reused by history (Task 11).
-- Produces: `WorkoutsService.log(userId: string, body: LogWorkoutsBody): Promise<WorkoutEntryView[]>` (`requireUser` first; then one `db.transaction`: resolve exercises, multi-row insert of entries `RETURNING id`, one multi-row insert of all sets with denormalized `user_id`, `exercise_id`, `performed_at`, `weight_kg`).
+- Produces (`idempotency.ts`): `requestHash(body: unknown): string`, SHA-256 hex of the body as JSON with object keys sorted recursively (array order kept). Unit test: the same body with keys in another order hashes the same; a changed set doesn't.
+- Produces: `WorkoutsService.log(userId: string, body: LogWorkoutsBody, idempotencyKey?: string): Promise<{ data: WorkoutEntryView[]; replayed: boolean }>` (`requireUser` first; then one `db.transaction`). With a key, the transaction starts with `INSERT INTO idempotency_keys (user_id, key, request_hash) VALUES (…) ON CONFLICT DO NOTHING RETURNING key`. No row back means the key exists (a concurrent holder is waited out by the primary key): select it; a different `request_hash` → `ConflictError('Idempotency-Key was already used with a different request')`; the same hash → return the stored `response` with `replayed: true` and write nothing. Otherwise: resolve exercises, multi-row insert of entries `RETURNING id`, one multi-row insert of all sets with denormalized `user_id`, `exercise_id`, `performed_at`, `weight_kg`, and, with a key, `UPDATE idempotency_keys SET response = …` before commit. A failed transaction rolls the key back too, so the client can retry with it.
 - Produces: `WorkoutsRepository.toViews(rows, timeZone): WorkoutEntryView[]` mapping shared with history; `date = localDate(performedAt, timeZone)`; the `unit` passed to `UnitConverter.present` is `undefined` here (as entered).
-- `POST /users/:userId/workouts` → `201 { data: WorkoutEntryView[] }`, entries in request order. The controller builds the body pipe per request with `clock.now()`.
+- `POST /users/:userId/workouts` → `201 { data: WorkoutEntryView[] }`, entries in request order. The controller builds the body pipe per request with `clock.now()`, reads the optional `Idempotency-Key` header through `idempotencyKeySchema`, and sets `Idempotent-Replayed: true` on a replay.
 
 - [ ] **Step 1: Write the failing integration tests:**
 
@@ -539,6 +554,24 @@ it('keeps every log when the same user logs the same exercise concurrently', asy
   expect(await count(workoutEntries)).toBe(10);
   expect(await countWhere(exercises, eq(exercises.normalizedName, 'brand new lift'))).toBe(1);
 });
+it('saves a request retried with the same Idempotency-Key once', async () => {
+  const first = await post('u1', { entries: [validEntry] }).set('Idempotency-Key', 'k1').expect(201);
+  const again = await post('u1', { entries: [validEntry] }).set('Idempotency-Key', 'k1').expect(201);
+  expect(again.body).toEqual(first.body);
+  expect(again.headers['idempotent-replayed']).toBe('true');
+  expect(await count(workoutEntries)).toBe(1);
+});
+it('returns 409 when an Idempotency-Key is reused with a different body', async () => {
+  await post('u1', { entries: [validEntry] }).set('Idempotency-Key', 'k1').expect(201);
+  const res = await post('u1', { entries: [{ ...validEntry, exerciseName: 'Deadlift' }] }).set('Idempotency-Key', 'k1').expect(409);
+  expect(res.body.error).toBe('CONFLICT');
+});
+it('saves once when concurrent requests share an Idempotency-Key', async () => {
+  const res = await Promise.all(Array.from({ length: 5 }, () => post('u1', { entries: [validEntry] }).set('Idempotency-Key', 'k2')));
+  expect(res.map((r) => r.status)).toEqual([201, 201, 201, 201, 201]);
+  expect(await count(workoutEntries)).toBe(1);
+});
+it('scopes Idempotency-Key per user', ...);   // the same key for u1 and u-london saves both
 it('rejects a malformed JSON body with the standard error shape', async () => {
   const res = await request(app).post('/users/u1/workouts').set('content-type', 'application/json').send('{"entries":').expect(400);
   expect(res.body).toMatchObject({ error: 'VALIDATION_ERROR', message: 'Malformed JSON body' });
@@ -550,7 +583,7 @@ it('rejects a body over 1 MB', () => post('u1', { entries: [], pad: 'x'.repeat(1
 - [ ] **Step 2:** Run `npm run test:e2e -- log-workouts` → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run → PASS.
-- [ ] **Step 5:** Ask, then commit: `[Feat] Add bulk workout logging endpoint`.
+- [ ] **Step 5:** Ask, then commit: `[Feat] Add bulk workout logging with idempotency keys`.
 
 ### Task 11: Workout history (GET)
 
@@ -559,7 +592,7 @@ it('rejects a body over 1 MB', () => post('u1', { entries: [], pad: 'x'.repeat(1
 - Test: `test/workout-history.e2e-spec.ts`
 
 **Interfaces:**
-- Consumes: `UsersService.requireUser`, `buildHistoryQuerySchema` (built once at module init from `catalog.muscleGroupCodes()`), `ExerciseCatalogService.findIds`, `decodeCursor`/`encodeCursor`, `UnitConverter.present`, `WorkoutEntryView`.
+- Consumes: `UsersService.requireUser`, `buildHistoryQuerySchema` (built once with `() => catalog.muscleGroupCodes()`), `ExerciseCatalogService.findIds`, `decodeCursor`/`encodeCursor`, `UnitConverter.present`, `WorkoutEntryView`.
 - Produces: `WorkoutsService.history(userId: string, q: HistoryQuery): Promise<{ data: WorkoutEntryView[]; pagination: { limit: number; nextCursor: string | null; hasMore: boolean }; message: string | null }>`.
 - `GET /users/:userId/workouts` returns that object with `200`.
 
@@ -576,7 +609,7 @@ ORDER BY e.performed_at DESC, e.id DESC
 LIMIT $limit + 1
 ```
 
-  `$tz` is `user.timezone` from `requireUser`. Build the optional predicates conditionally in Drizzle rather than with `IS NULL` guards, so the planner picks the right index. If `findIds` returns `[]`, return the empty result without querying entries. Then load sets for the page with `entry_id = ANY(...) ORDER BY entry_id, set_number`, plus exercises by id.
+  `$tz` is `user.timezone` from `requireUser`. Build the optional predicates conditionally in Drizzle rather than with `IS NULL` guards, so the planner picks the right index. If `findIds` returns `[]`, return the empty result without querying entries. Then load sets for the page with `entry_id = ANY(...) ORDER BY entry_id, set_number`, plus exercises by id. Cursors are encoded and decoded with `cursorFilterKey({ exercise, muscleGroup, from, to })` of the request.
 
 - [ ] **Step 1: Write the failing integration tests:**
 
@@ -601,6 +634,9 @@ it('returns 200 with an empty list and a message when nothing matches', async ()
   const res = await get('u1', { from: '2020-01-01', to: '2020-01-31' }).expect(200);
   expect(res.body).toMatchObject({ data: [], pagination: { nextCursor: null, hasMore: false }, message: 'No workouts found for the given filters' });
 });
+it('matches aliases and normalizes the search text', ...);           // exercise=barbell finds Bench Press (alias); exercise=bench%20%20press finds it too
+it('accepts a muscle group filter on the first request after startup', ...); // fresh app, muscleGroup=chest → 200
+it('rejects a cursor reused with different filters', ...);           // nextCursor from exercise=bench sent with exercise=squat → 400, path cursor
 it('rejects a tampered cursor', async () => {
   const res = await get('u1', { cursor: 'abc' }).expect(400);
   expect(res.body.details[0].path).toBe('cursor');
@@ -621,14 +657,14 @@ it('never returns another user\'s entries', ...);
 
 **Interfaces:**
 - Consumes: `UsersService.requireUser`, `resolvePeriods`, `CLOCK`, `localDate`, `ExerciseCatalogService.findByName`, `UnitConverter`, `userIdParamSchema`.
-- Produces: `prQuerySchema` → `{ exercise: string (required, 1–100); unit: Unit (default 'kg'); from?, to?, compareFrom?, compareTo? }`. Refinements: `from`/`to` both or neither (path `to`, or `from`); `compareFrom`/`compareTo` both or neither; compare dates only with `from`/`to`; each range ordered.
+- Produces: `prQuerySchema` → `{ exercise: string (required, 1–100); unit: Unit (default BASE_UNIT); from?, to?, compareFrom?, compareTo? }`. Refinements: `from`/`to` both or neither (path `to`, or `from`); `compareFrom`/`compareTo` both or neither; compare dates only with `from`/`to`; each range ordered.
 - Produces type: `type PrQuery = z.infer<typeof prQuerySchema>`.
 - Produces: `type Metric = 'maxWeight' | 'maxVolume' | 'bestEstimated1RM'` mapped to columns `weight_kg`, `volume_kg`, `e1rm_kg`.
 - Produces: `PersonalRecordsRepository.best(userId: string, exerciseId: number, metric: Metric, range: DateRange | null, timeZone: string): Promise<BestSetRow | null>` where `BestSetRow = { weight: number; unit: Unit; weightKg: number; reps: number; performedAt: Date; valueKg: number }`. The range (local days) becomes UTC bounds with `AT TIME ZONE` as in Task 11; ordering is `ORDER BY <column> DESC, performed_at ASC, id ASC LIMIT 1`.
-- Produces: `PersonalRecordsService.get(userId: string, q: PrQuery)` → the response in spec §6.5. It calls `requireUser`, then `resolvePeriods(q, clock.today(user.timezone))`. Each record is `{ value, reps, weight, performedAt, date }` with `date = localDate(performedAt, user.timezone)`: `value` is the metric in the requested unit (for volume: `reps × presented weight`, rounded), and `weight` comes from `UnitConverter.present`. `change[metric] = round2(current.value − previous.value)`, or `null` if either is missing; `change` is absent when there is no `previous`. `message` is `"No sets logged for this exercise"` when `allTime` has no records, and otherwise `null`.
+- Produces: `PersonalRecordsService.get(userId: string, q: PrQuery)` → `{ data, message }` as in spec §6.5. It calls `requireUser`, then `resolvePeriods(q, clock.today(user.timezone))`. Each record is `{ value, reps, weight, performedAt, date }` with `date = localDate(performedAt, user.timezone)`: `weight` comes from `UnitConverter.present`; `maxWeight.value` equals that weight; volume and estimated 1RM values are `round2(fromKg(valueKg, unit))`, converted from the stored kg metric rather than multiplied from an already rounded weight. `change[metric] = round2(current.value − previous.value)`, or `null` if either is missing; `change` is absent when there is no `previous`. `message` is `"No sets logged for this exercise"` when `allTime` has no records, and otherwise `null`.
 
 - [ ] **Step 1: Write failing schema tests:** `from` without `to` → path `to`; `compareFrom` without `from`/`to` → error; `compareFrom > compareTo` → path `compareTo`; missing `exercise` → path `exercise`; `unit=stone` → path `unit`.
-- [ ] **Step 2: Write failing service unit tests** with a fake repository, fake users service and fixed clock: `change` arithmetic; `null` change when one period is empty; volume `value` converted to lb as `reps × converted weight`; previous period omitted when only `from`/`to` are given.
+- [ ] **Step 2: Write failing service unit tests** with a fake repository, fake users service and fixed clock: `change` arithmetic; `null` change when one period is empty; volume `value` converted to lb from the kg metric (8 × 185 lb read in lb is exactly 1480; read in kg it is 671.32); previous period omitted when only `from`/`to` are given.
 - [ ] **Step 3: Write failing integration tests:**
 
 ```ts
@@ -637,39 +673,41 @@ it('never returns another user\'s entries', ...);
 //   2026-12-12: 102.5 kg × 3 (ties the 12-05 weight)
 it('returns all-time PRs with the date each was first achieved', async () => {
   const { body } = await get('u1', { exercise: 'bench press' }).expect(200);
-  expect(body.allTime.maxWeight).toEqual({ value: 102.5, reps: 3, weight: 102.5, performedAt: '2026-12-05T03:00:00.000Z', date: '2026-12-05' });
-  expect(body.allTime.maxVolume).toMatchObject({ value: 900, date: '2026-11-10' });
-  expect(body.allTime.bestEstimated1RM).toMatchObject({ value: 120, date: '2026-11-10' });
+  expect(body.data.allTime.maxWeight).toEqual({ value: 102.5, reps: 3, weight: 102.5, performedAt: '2026-12-05T03:00:00.000Z', date: '2026-12-05' });
+  expect(body.data.allTime.maxVolume).toMatchObject({ value: 900, date: '2026-11-10' });
+  expect(body.data.allTime.bestEstimated1RM).toMatchObject({ value: 120, date: '2026-11-10' });
 });
 it('compares this month with last month by default', async () => {
   const { body } = await get('u1', { exercise: 'bench press' });
-  expect(body.current.from).toBe('2026-12-01'); expect(body.previous.to).toBe('2026-11-30');
-  expect(body.change.maxWeight).toBe(2.5);
+  expect(body.data.current.from).toBe('2026-12-01'); expect(body.data.previous.to).toBe('2026-11-30');
+  expect(body.data.change.maxWeight).toBe(2.5);
 });
 it('counts a set by its local day in the user\'s timezone', async () => {
   // u3 (Asia/Ho_Chi_Minh): 110 kg × 1 at 2026-11-30T18:00:00Z, which is 2026-12-01 01:00 local
   const { body } = await get('u3', { exercise: 'bench press' });
-  expect(body.current.records.maxWeight).toMatchObject({ weight: 110, date: '2026-12-01' });
-  expect(body.previous.records).toBeNull();
+  expect(body.data.current.records.maxWeight).toMatchObject({ weight: 110, date: '2026-12-01' });
+  expect(body.data.previous.records).toBeNull();
 });
 it('returns 404 for an unknown user', () => get('ghost', { exercise: 'bench press' }).expect(404));
 it('compares on kg so 100 lb does not beat 60 kg', async () => {
   // u2: 60 kg × 1 and 100 lb × 1
   const { body } = await get('u2', { exercise: 'bench press' });
-  expect(body.allTime.maxWeight).toMatchObject({ weight: 60 });
+  expect(body.data.allTime.maxWeight).toMatchObject({ weight: 60 });
 });
 it('converts every record to lb on request', ...);
 it('returns 200 with null records and a message for an exercise never logged', async () => {
   const { body } = await get('u1', { exercise: 'Zercher Squat' }).expect(200);
-  expect(body.allTime).toEqual({ maxWeight: null, maxVolume: null, bestEstimated1RM: null });
+  expect(body.data.allTime).toEqual({ maxWeight: null, maxVolume: null, bestEstimated1RM: null });
   expect(body.message).toBe('No sets logged for this exercise');
 });
+it('counts bodyweight sets as records of 0', ...);   // only 0 kg sets → every record value 0, not null
+it('puts the payload under data', ...);   // body has data and message, nothing else at the top level
 it('resolves aliases', ...);   // exercise=barbell bench press → same PRs
 it('supports custom ranges with an explicit comparison', ...);
 ```
 
 - [ ] **Step 4:** Run `npm test -- personal-records && npm run test:e2e -- personal-records` → FAIL.
-- [ ] **Step 5:** Implement. Run the three `best` queries per period with `Promise.all`.
+- [ ] **Step 5:** Implement. Run the three `best` queries per period with `Promise.all`. Check with `EXPLAIN` that each is an `Index Only Scan`.
 - [ ] **Step 6:** Run → PASS.
 - [ ] **Step 7:** Ask, then commit: `[Feat] Add personal records with period comparison`.
 
@@ -678,15 +716,15 @@ it('supports custom ranges with an explicit comparison', ...);
 ### Task 13: Docker image and full compose stack
 
 **Files:**
-- Create: `Dockerfile`, `.dockerignore`, `docker/entrypoint.sh`
+- Create: `Dockerfile`, `.dockerignore`, `docker/entrypoint.sh`, `src/database/seed-demo-user.ts`
 - Modify: `docker-compose.yml`, `.env.example`
 
 **Interfaces:**
-- Produces: a multi-stage image (`node:22-alpine`; build stage runs `npm ci && npm run build`; runtime stage has production deps only, runs as the `node` user, copies `dist`, `drizzle` and `config`). The entrypoint runs `node dist/database/migrate.js`, then `exec node dist/main.js`.
-- Produces: compose `app` service with `depends_on: postgres: condition: service_healthy`, port `3000:3000`, env from `.env.example` defaults (`NODE_ENV=production`), and a healthcheck on `/health`.
+- Produces: a multi-stage image (`node:22-alpine`; build stage runs `npm ci && npm run build`; runtime stage has production deps only, runs as the `node` user, copies `dist`, `drizzle` and `config`). The entrypoint runs `node dist/database/migrate.js`; then, when `SEED_DEMO_USER=true`, `node dist/database/seed-demo-user.js` (`INSERT INTO users (id, name) VALUES ('demo-client', 'Demo client') ON CONFLICT DO NOTHING`); then `exec node dist/main.js`.
+- Produces: compose `app` service with `depends_on: postgres: condition: service_healthy`, port `3000:3000`, env from `.env.example` defaults (`NODE_ENV=production`, `SEED_DEMO_USER=true`), and a healthcheck on `/health`.
 
 - [ ] **Step 1:** Write the Dockerfile, entrypoint and compose changes.
-- [ ] **Step 2:** Verify from a clean state: `docker compose down -v && docker compose up --build -d`, then `curl -fs localhost:3000/health` → `200`; create a user, POST a sample workout and GET it back; `docker compose logs app` shows JSON log lines with `requestId`; `docker compose stop app` logs a clean shutdown.
+- [ ] **Step 2:** Verify from a clean state: `docker compose down -v && docker compose up --build -d`, then `curl -fs localhost:3000/health` → `200`; `GET /users/demo-client` returns the demo client; POST a sample workout for it and GET it back; `docker compose logs app` shows JSON log lines with `requestId`; `docker compose stop app` logs a clean shutdown.
 - [ ] **Step 3:** Ask, then commit: `[Feat] Add Docker image and compose stack`.
 
 ### Task 14: Seed data and performance check at 50k entries
@@ -697,10 +735,10 @@ it('supports custom ranges with an explicit comparison', ...);
 
 **Interfaces:**
 - Consumes: `Db`, `ExerciseCatalogService` data (reads `config/exercises.json` directly), `normalizeExerciseName`.
-- Produces: `npm run seed -- --user=bench-user --entries=50000` upserts the user (timezone `Asia/Ho_Chi_Minh`), then inserts entries with `performed_at` at random times spread over 3 years across 15 exercises, 1–5 sets each, 80% kg / 20% lb, in batches of 1,000 inside transactions; it is idempotent per user (deletes that user's workout rows first). `npm run bench` runs each query 50 times after 5 warm-ups and prints p50/p95 in ms, plus `EXPLAIN (ANALYZE, BUFFERS)` for each: history page 1, history page 100 (by following cursors), history with `exercise=bench`, history with `muscleGroup=chest`, history with a `from`/`to` day range, PR default comparison.
+- Produces: `npm run seed -- --user=bench-user --entries=50000` upserts the user (timezone `Asia/Ho_Chi_Minh`), then inserts entries with `performed_at` at random times spread over 3 years across 15 exercises, 1–5 sets each, 80% kg / 20% lb, in batches of 1,000 inside transactions, then runs `VACUUM ANALYZE` on the workout tables so PR queries can use index-only scans; it is idempotent per user (deletes that user's workout rows first). `npm run bench` runs each query 50 times after 5 warm-ups and prints p50/p95 in ms, plus `EXPLAIN (ANALYZE, BUFFERS)` for each: history page 1, history page 100 (by following cursors), history with `exercise=bench` and with `muscleGroup=chest` (page 1 and page 100 each), history with a `from`/`to` day range, PR default comparison.
 
 - [ ] **Step 1:** Implement both scripts.
-- [ ] **Step 2:** Run against the compose database. Target: every p95 under 50 ms, and every plan uses an index (no `Seq Scan` on `workout_entries` or `workout_sets`). If a target is missed, stop and report the plan before changing indexes.
+- [ ] **Step 2:** Run against the compose database. Target: every p95 under 50 ms, and every plan uses an index (no `Seq Scan` on `workout_entries` or `workout_sets`), and the PR queries show `Index Only Scan`. If a target is missed, stop and report the plan before changing indexes.
 - [ ] **Step 3:** Save the output to `docs/performance.md` (timings table plus trimmed plans, with the machine noted).
 - [ ] **Step 4:** Ask, then commit: `[Test] Add 50k-entry seed and query benchmarks`.
 
@@ -709,7 +747,7 @@ it('supports custom ranges with an explicit comparison', ...);
 **Files:**
 - Modify: `README.md`, `AI_WORKFLOW.md`
 
-- [ ] **Step 1:** Write `README.md` with these sections: Overview; Architecture (Mermaid diagram of modules and request flow); Running locally (`docker compose up`, plus the non-Docker steps); Configuration (env table); API reference (users, workout, exercise and muscle group endpoints, each with request and response examples, query parameters, and an error code table); Data model and indexing (tables, why muscle groups are a lookup and join table, why the set columns are denormalized, generated columns, every index and the query it serves); Timezone strategy (UTC `timestamptz` storage, per-user timezone with the Ho Chi Minh default, local days computed on read, what happens on a timezone change; summarize and link `docs/engineering/0001` and `0002`); Concurrency; Performance (link to `docs/performance.md` with headline numbers); Design decisions and trade-offs (including Epley at 1 rep, the global catalog, Drizzle, NestJS 12 without nestjs-zod); What would change at scale (stored all-time PRs, idempotency keys, read replicas, partitioning `workout_sets` by user hash, a catalog admin API, caching PRs); Testing (how to run, what each layer covers).
+- [ ] **Step 1:** Write `README.md` with these sections: Overview; Architecture (Mermaid diagram of modules and request flow); Running locally (`docker compose up`, a quick start that uses `demo-client` or creates a user first, and the non-Docker steps); Configuration (env table); API reference (users, workout, exercise and muscle group endpoints, each with request and response examples, query parameters, and an error code table; a note that a workout's day is sent as the `performedAt` UTC instant, with date pickers sending local noon; the `Idempotency-Key` header); Data model and indexing (tables, why muscle groups are a lookup and join table, why the set columns are denormalized, generated columns, every index and the query it serves); Timezone strategy (UTC `timestamptz` storage, per-user timezone with the Ho Chi Minh default, local days computed on read, what happens on a timezone change; summarize and link `docs/engineering/0001` and `0002`); Concurrency; Performance (link to `docs/performance.md` with headline numbers); Design decisions and trade-offs (including Epley at 1 rep, bodyweight sets as records of 0, the curated `/exercises` list, idempotency keys (0004), cursors bound to filters, Drizzle, NestJS 12 without nestjs-zod); What would change at scale (stored all-time PRs, a scheduled purge of idempotency keys older than 24 hours, read replicas, partitioning `workout_sets` by user hash, a catalog admin API, caching PRs); Testing (how to run, what each layer covers).
 - [ ] **Step 2:** Update `AI_WORKFLOW.md` with what the implementation tasks added: new wrong or suboptimal outputs and rejected suggestions from `## Notes`, and any change to the tools or prompting approach. Content comes from the user's real notes; ask the user to fill any gaps rather than inventing them.
 - [ ] **Step 3:** Verify every command in the README by running it from a fresh clone (`git clone . /tmp/<scratch>/check && cd … && docker compose up --build`), and that every curl example returns what the README shows.
 - [ ] **Step 4:** Run the full suite: `npm run lint && npm run build && npm test && npm run test:e2e` → all pass.

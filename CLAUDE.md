@@ -6,7 +6,7 @@ Backend for a fitness coaching platform: clients log workouts, coaches browse hi
 
 Read these before planning, coding or reviewing. If they disagree with anything else, they win.
 
-- `docs/engineering/`: decision records (`0001` date and time storage, `0002` `performedAt`, `0003` muscle groups).
+- `docs/engineering/`: decision records (`0001` date and time storage, `0002` `performedAt`, `0003` muscle groups, `0004` idempotent logging).
 - `docs/superpowers/specs/2026-12-17-workout-logging-api-design.md`: the design spec.
 - `docs/superpowers/plans/2026-12-17-workout-logging-api.md`: the implementation plan, built one task at a time.
 
@@ -16,10 +16,12 @@ These are decided. Build on them. Don't re-propose the alternatives unless asked
 
 - **Users.** `users` table: `id` text PK, optional `name`, `timezone` IANA `NOT NULL DEFAULT 'Asia/Ho_Chi_Minh'`. `POST /users` (409 if the id exists), `GET` and `PATCH /users/:userId`, no delete. Workout, history and PR routes return 404 for an unknown user. Users are never auto-created.
 - **Times.** Every stored time is `timestamptz`; there is no `DATE` column. Only `performed_at` is stored. The local day is computed on read from the user's current timezone. There is no server timezone setting. The `Clock` provides `now()` and `today(tz)`.
-- **`performedAt` on the wire.** Strict UTC ending in `Z`; offsets are rejected; at most 5 minutes in the future. Responses include `performedAt` and the local `date`.
+- **`performedAt` on the wire.** Strict UTC ending in `Z`; offsets are rejected; not before 2000-01-01 and at most 5 minutes in the future. Clients with only a day send local noon in the user's timezone. Responses include `performedAt` and the local `date`.
 - **Day filters.** `from`, `to`, `compareFrom` and `compareTo` are local `YYYY-MM-DD` days, turned into UTC bounds in SQL with `AT TIME ZONE` so the `performed_at` indexes are used.
 - **History order.** `performed_at DESC, id DESC`; the cursor is `(performedAt, id)`.
-- **Muscle groups.** A `muscle_groups (code, name)` lookup table plus an `exercise_muscle_groups` join table, synced at startup from `config/exercises.json` under an advisory lock. An unknown `muscleGroup` filter returns 400 with the valid list. `GET /muscle-groups` lists them.
+- **Muscle groups.** A `muscle_groups (code, name)` lookup table plus an `exercise_muscle_groups` join table, synced at startup from `config/exercises.json` under an advisory lock. An unknown `muscleGroup` filter returns 400 with the valid list. `GET /muscle-groups` lists them. `GET /exercises` lists only exercises from the config file (`in_catalog`).
+- **Idempotent logging.** `POST /users/:userId/workouts` takes an optional `Idempotency-Key` header, stored per user in `idempotency_keys` with a hash of the body. A repeat replays the first response; the same key with a different body is `409`.
+- **Response envelope.** Every success response puts its payload under `data`, with `message` beside it where the endpoint has one.
 
 ## Conventions
 

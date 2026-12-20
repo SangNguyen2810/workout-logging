@@ -109,12 +109,12 @@ Details:
 - **Config file shape.** `config/exercises.json` gets two sections, `muscleGroups: [{ code, name }]` and `exercises: [{ name, aliases, muscleGroups: [code] }]`. Load-time validation rejects duplicate codes, codes not matching `^[a-z][a-z_]{0,39}$`, and exercises that name a code not in `muscleGroups`. The app refuses to start on any of these.
 - **Startup sync**, in one transaction under a Postgres advisory lock so several instances starting together don't conflict:
   1. Upsert every group by `code` (updating `name`).
-  2. Upsert every catalog exercise by `normalized_name`.
+  2. Mark every exercise `in_catalog = false`, then upsert every catalog exercise by `normalized_name` with `in_catalog = true`. `GET /exercises` lists only catalog exercises, so exercises clients typed themselves stay out of the shared list.
   3. Delete all rows in `exercise_muscle_groups`, then insert the links from the config. The config is the only source of links, and exercises not in the catalog have none.
   4. Delete groups that are no longer in the config. No links point to them after step 3.
 - **No primary or secondary role** for now. It can be added later as a column on `exercise_muscle_groups`.
 - **Responses** carry group codes (`"muscleGroups": ["chest", "triceps"]`). `GET /muscle-groups` returns `{ code, name }` for clients that need display names.
-- **Unknown filter value.** `muscleGroup` on history and `/exercises` must be a known code, otherwise `400 VALIDATION_ERROR` with the message `muscleGroup must be one of: <codes>`. The valid codes come from the catalog loaded at startup.
+- **Unknown filter value.** `muscleGroup` on history and `/exercises` must be a known code, otherwise `400 VALIDATION_ERROR` with the message `muscleGroup must be one of: <codes>`. The valid codes come from the catalog's in-memory list, read each time a request is validated.
 
 ## Consequences
 

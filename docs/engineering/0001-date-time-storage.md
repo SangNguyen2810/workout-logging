@@ -1,6 +1,6 @@
 # 0001: How we store and accept dates and times
 
-- **Status:** Accepted
+- **Status:** Accepted (amended 2026-12-20: clients with only a day send local noon)
 - **Date:** 2026-12-19
 - **Related:** [API design spec](../superpowers/specs/2026-12-17-workout-logging-api-design.md) §5 and §6.2
 
@@ -12,7 +12,7 @@ Clients log workouts for a day ("I trained legs on Monday"). Those days drive ev
 - Personal records, each reported with the date it was set.
 - "This month vs last month" comparisons.
 
-Clients can be in any timezone. The service has no users table, so it doesn't know a client's timezone. The question is what clients send and what we store, so that a workout logged for Monday always counts as Monday.
+Clients can be in any timezone. When this decision was made the service had no users table, so it didn't know a client's timezone. The question is what clients send and what we store, so that a workout logged for Monday always counts as Monday.
 
 There are two kinds of time value in the system:
 
@@ -104,14 +104,14 @@ Queries and indexes keep using `performed_on`. Date filters (`from`, `to`) stay 
 - "Today" and month bounds come from the injected `Clock` and the user's timezone. There is no server-wide `APP_TIMEZONE`.
 - In code, a local day is a `YYYY-MM-DD` string. Date arithmetic on days parses them as UTC midnight (`Date.UTC(y, m - 1, d)`), so the server's own timezone can never move a day.
 
-We chose D because it fixes "today" per user, keeps the exact time of each workout, and stores the timezone once instead of on every request. Users rarely change timezone. When they do, history follows the new timezone with no migration (see 0002).
+We chose C because it fixes "today" per user, keeps the exact time of each workout, and stores the timezone once instead of on every request. Users rarely change timezone. When they do, history follows the new timezone with no migration (see 0002).
 
 ## Consequences
 
 - **A `users` table and API.** Users must be created before they log workouts. Logging, history and PR requests for an unknown user return `404`.
 - **The default timezone can be silently wrong** for users outside Vietnam who never set one. Clients should set the timezone from the device when creating the user.
 - **Device and profile timezones can disagree** for travelling users. The stored timezone decides which day a workout counts for.
-- **Clients with only a day** (a date picker) send local midnight of that day converted to UTC with the user's timezone.
+- **Clients with only a day** (a date picker) send local noon of that day converted to UTC with the user's timezone. Noon rather than midnight keeps the day unchanged if the user later moves to a timezone up to 12 hours away; with midnight, any move west would shift it to the previous day.
 
 ## Revisit when
 

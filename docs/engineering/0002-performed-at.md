@@ -1,6 +1,6 @@
 # 0002: Recording when a workout happened (`performedAt`)
 
-- **Status:** Accepted
+- **Status:** Accepted (amended 2026-12-20: local noon for clients with only a day, lower bound on `performedAt`)
 - **Date:** 2026-12-20
 - **Related:** [0001: How we store and accept dates and times](0001-date-time-storage.md), option C
 
@@ -25,7 +25,7 @@ So we need a way to turn one UTC instant into the day the user saw, store it, qu
 5. **Bad input.** A wrong phone clock or a typo (a wrong year) should be rejected, not stored as a workout years in the future.
 6. **Clients that only have a day.** A date picker gives "Monday" with no time, and the client still has to send an instant.
 
-## Solutions
+## Options
 
 ### S1. Store the instant and the day computed on write
 
@@ -52,7 +52,7 @@ So we need a way to turn one UTC instant into the day the user saw, store it, qu
   ```sql
   WHERE user_id = $1
     AND performed_at >= ($from::timestamp AT TIME ZONE $tz)       -- local midnight of `from`
-    AND performed_at <  (($to + 1)::timestamp AT TIME ZONE $tz)   -- local midnight after `to`
+    AND performed_at <  (($to::date + 1)::timestamp AT TIME ZONE $tz)   -- local midnight after `to`
   ```
 
 - **Output:** each history row and PR returns `performedAt` (UTC) and `date`, the local day computed with the user's timezone.
@@ -105,15 +105,15 @@ It solves every problem above with one column and no derived data. The one trade
 The rest of the decision covers problems 5 and 6:
 
 - **Format:** `performedAt` must be an ISO 8601 UTC timestamp ending in `Z`, for example `2026-12-16T23:00:00Z` or `2026-12-16T23:00:00.123Z`. Offsets like `+07:00` are rejected with `400 VALIDATION_ERROR`.
-- **Future limit:** reject `performedAt` more than **5 minutes** after the server's current time. That allows for small phone-clock drift and catches wrong years and broken clocks.
-- **Clients with only a day:** send local midnight of the chosen day, converted to UTC with the user's timezone from `GET /users/:userId`. For a Ho Chi Minh user picking 2026-12-17, that's `2026-12-16T17:00:00Z`. The server computes the same day back.
+- **Future limit:** reject `performedAt` more than **5 minutes** after the server's current time. That allows for small phone-clock drift and catches wrong years and broken clocks. Values before `2000-01-01T00:00:00Z` are rejected for the same reason.
+- **Clients with only a day:** send local noon of the chosen day, converted to UTC with the user's timezone from `GET /users/:userId`. For a Ho Chi Minh user picking 2026-12-17, that's `2026-12-17T05:00:00Z`. The server computes the same day back, and noon keeps that day even if the user later changes to a timezone up to 12 hours away.
 - **All other stored times** (`created_at`, `updated_at`) are `timestamptz` too.
 - **Query filters stay local days.** `from`, `to`, `compareFrom` and `compareTo` are `YYYY-MM-DD` in the user's timezone, because they describe a range of days, not moments.
 
 ## Consequences
 
-- `performed_on` is removed from `workout_entries` and `workout_sets`, and replaced by `performed_at`. The history indexes become `(user_id, performed_at DESC, id DESC)` and `(user_id, exercise_id, performed_at DESC, id DESC)`. The PR index becomes `(user_id, exercise_id, performed_at)`.
-- The history cursor encodes `(performed_at, id)`.
+- `performed_on` is removed from `workout_entries` and `workout_sets`, and replaced by `performed_at`. The history indexes become `(user_id, performed_at DESC, id DESC)` and `(user_id, exercise_id, performed_at DESC, id DESC)`. The PR index becomes `(user_id, exercise_id, performed_at)`, with the columns PR queries read in `INCLUDE`, so they are index-only scans.
+- The history cursor encodes `(performed_at, id)`, plus a hash of the filters it was made with.
 - History and PR responses include both `performedAt` and `date`.
 - PR ties go to the earliest `performed_at`, the moment the record was first reached.
 - `APP_TIMEZONE` is no longer used for domain logic. "Today" and the month bounds come from the user's timezone.
