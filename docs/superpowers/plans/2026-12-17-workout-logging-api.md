@@ -342,14 +342,15 @@ for (const bad of ['', 'not-base64!', encodeB64('{}'), encodeB64('{"performedAt"
 ### Task 7: Exercise catalog
 
 **Files:**
-- Create: `config/exercises.json` with a `muscleGroups` section (`{ code, name }` for `chest, back, shoulders, biceps, triceps, forearms, core, quads, hamstrings, glutes, calves, full_body`) and an `exercises` section (about 30 common exercises with aliases and group codes), `src/exercises/catalog-file.ts`, `src/exercises/exercises.repository.ts`, `src/exercises/exercise-catalog.service.ts`, `src/exercises/exercises.controller.ts`, `src/exercises/exercises.module.ts`
+- Create: `config/exercises.json` with a `muscleGroups` section (`{ code, name }` for `chest, back, shoulders, biceps, triceps, forearms, core, quads, hamstrings, glutes, calves, full_body`) and an `exercises` section (about 30 common exercises with aliases and group codes), `src/exercises/catalog-file.ts`, `src/exercises/exercises.repository.ts`, `src/exercises/exercise-catalog.service.ts`, `src/exercises/exercises.controller.ts`, `src/exercises/exercises.module.ts`, `src/exercises/muscle-group-filter.ts`, `src/exercises/exercises.schemas.ts`, `src/configure-app.ts`, `test/support/app.ts`, `test/support/env.ts`
 - Test: `src/exercises/catalog-file.spec.ts`, `test/exercises.e2e-spec.ts`
 
 **Interfaces:**
 - Consumes: `normalizeExerciseName`, `Db`, `Tx`, `ZodValidationPipe`.
 - Produces: `type ExerciseRow = { id: number; name: string; normalizedName: string; muscleGroups: string[] }`.
 - Produces: `type MuscleGroup = { code: string; name: string }`; `type CatalogFile = { muscleGroups: MuscleGroup[]; exercises: CatalogEntry[] }`.
-- Produces: `loadCatalogFile(path: string): CatalogFile`, which validates the file with Zod: group codes unique and matching `^[a-z][a-z_]{0,39}$`; every exercise's codes listed in `muscleGroups`; exercise names unique after normalizing; no alias equal to another exercise's name or alias. Throws with the file path and problem on failure; the app refuses to start.
+- Produces: `loadCatalogFile(path: string): CatalogFile`, which validates the file with Zod: group codes unique and matching `^[a-z][a-z_]{0,39}$`; every exercise's codes listed in `muscleGroups`, none listed twice; exercise names unique after normalizing; no alias equal to another exercise's name or alias. Throws with the file path and problem on failure; the app refuses to start.
+- Produces: `CatalogSource { load(): CatalogFile }` behind the `CATALOG_SOURCE` token; the default reads `EXERCISE_CATALOG_PATH` with `loadCatalogFile`, and tests construct the service with another source (`catalogWith(file)`).
 - Produces: `ExerciseCatalogService` with:
   - `onModuleInit()`: loads the file and calls `sync()`. Nest awaits it before initializing modules that import `ExercisesModule` and before the app listens, so the catalog is in the database and in memory before any request.
   - `sync(): Promise<void>`: one transaction that first takes `pg_advisory_xact_lock(<fixed catalog key>)`, then (1) upserts groups `ON CONFLICT (code) DO UPDATE SET name`, (2) sets `in_catalog = false` on every exercise, then upserts the file's exercises with `in_catalog = true` (`ON CONFLICT (normalized_name) DO UPDATE SET name, in_catalog = true`), (3) `DELETE FROM exercise_muscle_groups` and inserts the file's links in one multi-row insert, (4) deletes groups whose code isn't in the file. Then rebuilds the in-memory alias map `normalizedAlias → canonical normalizedName` and the group list.
@@ -357,13 +358,13 @@ for (const bad of ['', 'not-base64!', encodeB64('{}'), encodeB64('{"performedAt"
   - `canonicalName(name: string): string`: normalizes and resolves aliases.
   - `resolveOrCreate(tx: Tx, names: string[]): Promise<Map<string, ExerciseRow>>`, keyed by canonical normalized name. Missing rows are inserted with `ON CONFLICT DO NOTHING`, then all are re-selected in one query. Unknown exercises get no muscle group links and `name` = the trimmed input. `ExerciseRow.muscleGroups` is read with `array_agg(mg.code ORDER BY mg.code)` over a left join (empty array when there are none).
   - `findByName(name: string): Promise<ExerciseRow | null>`.
-  - `findIds(filter: { search?: string; muscleGroup?: string }): Promise<number[] | null>`: `null` when no filter is given (no restriction); otherwise matching ids (possibly empty). `search` is first normalized with `normalizeExerciseName`, then matches `normalized_name ILIKE '%' || escaped || '%' ESCAPE '\'` (with `%`, `_` and `\` escaped) or any canonical exercise whose alias contains it (aliases are matched in memory and passed as `normalized_name = ANY($canonicals)`). `muscleGroup` selects `exercise_id` from `exercise_muscle_groups` joined to `muscle_groups` on `code`.
+  - `findIds(filter: { search?: string; muscleGroup?: string }): Promise<number[] | null>`: `null` when no filter is given (no restriction); otherwise matching ids (possibly empty). `search` is first normalized with `normalizeExerciseName`, then matches `normalized_name ILIKE '%' || escaped || '%' ESCAPE '\'` (with `%`, `_` and `\` escaped) or any canonical exercise whose alias contains it (aliases are matched in memory and passed as `normalized_name = ANY($canonicals)`). `muscleGroup` selects `exercise_id` from `exercise_muscle_groups` joined to `muscle_groups` on `code`. Both together must both match.
 - Produces: `buildMuscleGroupFilter(getCodes: () => readonly string[])`, a Zod schema for an optional `muscleGroup` that must be one of the codes `getCodes()` returns **when the request is validated** (message `muscleGroup must be one of: <codes, comma-separated>`). Schemas that take `muscleGroup` are built once with `() => catalog.muscleGroupCodes()`, so they never hold a list captured before the catalog synced, and they follow a re-sync.
 - Produces: `GET /exercises?search=&muscleGroup=` → `{ data: [{ id, name, muscleGroups }], message }`, only exercises with `in_catalog = true`, ordered by name; `message` is `"No exercises found"` when empty; unknown `muscleGroup` → `400`.
 - Produces: `GET /muscle-groups` → `{ data: MuscleGroup[] }`, ordered by name.
 
-- [ ] **Step 1: Write failing unit tests** for `loadCatalogFile`: a valid file parses; a duplicate name after normalizing (`"Squat"` and `" squat"`) throws mentioning the path; an alias colliding with another exercise throws; a duplicate group code throws; a code like `Quads` or `quads!` throws; an exercise naming a code not in `muscleGroups` (`"quad"`) throws naming the exercise and code.
-- [ ] **Step 2: Write failing integration tests** `test/exercises.e2e-spec.ts`. A `beforeEach` runs `resetDb(db)` then `catalog.sync()` with the default file, so a test that syncs a different file doesn't leak into later ones:
+- [x] **Step 1: Write failing unit tests** for `loadCatalogFile`: a valid file parses; a duplicate name after normalizing (`"Squat"` and `" squat"`) throws mentioning the path; an alias colliding with another exercise throws; a duplicate group code throws; a code like `Quads` or `quads!` throws; an exercise naming a code not in `muscleGroups` (`"quad"`) throws naming the exercise and code.
+- [x] **Step 2: Write failing integration tests** `test/exercises.e2e-spec.ts`. A `beforeEach` runs `resetDb(db)` then `catalog.sync()` with the default file, so a test that syncs a different file doesn't leak into later ones:
 
 ```ts
 it('syncs the catalog at startup', async () => {
@@ -409,9 +410,9 @@ it('keeps one consistent catalog when two instances sync at once', async () => {
 });
 ```
 
-- [ ] **Step 3:** Run `npm test -- catalog-file && npm run test:e2e -- exercises` → FAIL.
-- [ ] **Step 4:** Implement. Add `test/support/app.ts` `createTestApp(): Promise<INestApplication>` (builds `AppModule` with the container's `DATABASE_URL`, a fixed `CLOCK` override hook, and the same global setup as `main.ts`). Extract that global setup into `configureApp(app)` so both use it.
-- [ ] **Step 5:** Run → PASS.
+- [x] **Step 3:** Run `npm test -- catalog-file && npm run test:e2e -- exercises` → FAIL.
+- [x] **Step 4:** Implement. Add `test/support/app.ts` `createTestApp({ clock? }): Promise<TestApp>` (builds `AppModule`, an optional fixed `CLOCK` override, and the same global setup as `main.ts`) and `fixedClock(iso)`. Extract that global setup into `configureApp(app)` so both use it. `ConfigModule` validates the environment when `AppModule` is imported, so a Vitest setup file (`test/support/env.ts`) sets `DATABASE_URL` from `inject('databaseUrl')` and `LOG_LEVEL=silent` (added to the allowed levels) before each e2e file's imports.
+- [x] **Step 5:** Run → PASS.
 - [ ] **Step 6:** Ask, then commit: `[Feat] Add configurable exercise catalog with muscle group tables`.
 
 ### Task 8: Users API

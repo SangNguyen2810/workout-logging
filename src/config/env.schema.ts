@@ -7,6 +7,7 @@ export const LOG_LEVELS = [
   'info',
   'debug',
   'trace',
+  'silent',
 ] as const;
 
 export const envSchema = z.object({

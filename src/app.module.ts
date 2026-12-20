@@ -7,6 +7,7 @@ import { ClockModule } from './common/clock.js';
 import { requestId } from './common/request-id.js';
 import { validateEnv, type Env } from './config/env.schema.js';
 import { DatabaseModule } from './database/database.module.js';
+import { ExercisesModule } from './exercises/exercises.module.js';
 import { HealthModule } from './health/health.module.js';
 
 @Module({
@@ -29,6 +30,7 @@ import { HealthModule } from './health/health.module.js';
     ClockModule,
     DatabaseModule,
     HealthModule,
+    ExercisesModule,
   ],
   providers: [{ provide: APP_FILTER, useClass: AllExceptionsFilter }],
 })
