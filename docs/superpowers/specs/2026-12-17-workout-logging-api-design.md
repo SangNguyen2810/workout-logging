@@ -136,9 +136,8 @@ workout_sets (
   user_id      text NOT NULL,
   exercise_id  bigint NOT NULL,
   performed_at timestamptz NOT NULL,
-  UNIQUE (entry_id, set_number)
+  UNIQUE (entry_id, set_number)                -- also serves loading the sets of a history page
 )
--- (entry_id)                                     load sets for a history page
 -- (user_id, exercise_id, performed_at) INCLUDE (weight_kg, volume_kg, e1rm_kg, reps, weight, unit, id)
 --                                               PR queries over a time range, index-only
 

@@ -97,7 +97,7 @@ src/
 config/exercises.json
 drizzle/                          generated migrations
 scripts/seed.ts, scripts/bench.ts
-test/support/                     global-setup.ts, global-teardown.ts, app.ts, db.ts
+test/support/                     global-setup.ts, app.ts, db.ts
 test/*.e2e-spec.ts
 Dockerfile, docker-compose.yml, .env.example, README.md, AI_WORKFLOW.md
 ```
@@ -145,7 +145,7 @@ it('lists every invalid key', () => {
 
 **Files:**
 - Create: `docker-compose.yml` (postgres service only for now), `drizzle.config.ts`, `src/database/schema.ts`, `src/database/database.module.ts`, `src/database/migrate.ts`, `drizzle/*` (generated)
-- Create: `test/support/global-setup.ts`, `test/support/global-teardown.ts`, `test/support/db.ts`
+- Create: `test/support/global-setup.ts` (returns its own teardown), `test/support/db.ts`
 - Modify: `src/health/health.controller.ts` (add DB ping), `vitest.config.e2e.ts`
 - Test: `test/schema.e2e-spec.ts`
 
@@ -153,10 +153,10 @@ it('lists every invalid key', () => {
 - Produces tables per spec §6.2: `users`, `exercises`, `muscleGroups`, `exerciseMuscleGroups`, `workoutEntries`, `workoutSets`, `idempotencyKeys` (Drizzle exports). `exercises` has no muscle group column and has `inCatalog` (`boolean NOT NULL DEFAULT false`). Every time column is `timestamp({ withTimezone: true, mode: 'date' })`; `users.timezone` defaults to `'Asia/Ho_Chi_Minh'`; `workout_entries.user_id` references `users.id`. `weight`, `weightKg`, `volumeKg`, `e1rmKg` are `numeric({ mode: 'number' })`; `volumeKg` and `e1rmKg` are `.generatedAlwaysAs(sql\`…\`)` exactly as in the spec. The pg_trgm extension and the GIN trigram index on `exercises.normalized_name` go in a hand-written migration step if drizzle-kit can't express them. So does the PR index's `INCLUDE (weight_kg, volume_kg, e1rm_kg, reps, weight, unit, id)` clause.
 - Produces: `DRIZZLE` injection token; `type Db = NodePgDatabase<typeof schema>`; `type Tx` (the transaction type of `Db`).
 - Produces: `runMigrations(databaseUrl: string): Promise<void>` in `src/database/migrate.ts`. It opens one `pg.Client`, takes `pg_advisory_lock(<fixed migrations key>)`, runs the Drizzle migrator on that client, then unlocks and closes, so instances starting together migrate one at a time. Also runnable as `node dist/database/migrate.js`.
-- Produces (test support): Vitest `globalSetup` starts one `PostgreSqlContainer('postgres:17-alpine')`, runs `runMigrations`, and hands the URL to test files with `provide('databaseUrl', …)` (read with `inject`); `resetDb(db: Db): Promise<void>` runs `TRUNCATE idempotency_keys, workout_sets, workout_entries, exercise_muscle_groups, muscle_groups, exercises, users RESTART IDENTITY CASCADE` (e2e suites with a running app call `catalog.sync()` afterwards to restore the catalog); `insertUser(db, id, timezone?)` creates a test user.
+- Produces (test support): Vitest `globalSetup` starts one `PostgreSqlContainer('postgres:17-alpine')`, runs `runMigrations`, and hands the URL to test files with `provide('databaseUrl', …)` (read with `inject`); `resetDb(db: Db): Promise<void>` runs `TRUNCATE idempotency_keys, workout_sets, workout_entries, exercise_muscle_groups, muscle_groups, exercises, users RESTART IDENTITY CASCADE` (e2e suites with a running app call `catalog.sync()` afterwards to restore the catalog); `insertUser(db, id, timezone?)` creates a test user; `pgErrorCode(promise)` returns the SQLSTATE of a failed query (Drizzle wraps driver errors in `cause`), so constraint tests assert on `23505`/`23503`/`23514` rather than message text. E2e files run one at a time (`fileParallelism: false`) because they share one database.
 
-- [ ] **Step 1:** Install `drizzle-orm pg`, dev `drizzle-kit @types/pg @testcontainers/postgresql supertest @types/supertest`.
-- [ ] **Step 2: Write the failing test** `test/schema.e2e-spec.ts`:
+- [x] **Step 1:** Install `drizzle-orm pg`, dev `drizzle-kit @types/pg @testcontainers/postgresql supertest @types/supertest`.
+- [x] **Step 2: Write the failing test** `test/schema.e2e-spec.ts`:
 
 ```ts
 it('computes volume and estimated 1RM in the database', async () => {
@@ -187,11 +187,11 @@ it('rejects an entry for a user that does not exist', async () => {
 });
 ```
 
-- [ ] **Step 3:** Run `npm run test:e2e -- schema` → FAIL (tables missing).
-- [ ] **Step 4:** Write `schema.ts` with every column, constraint and index from spec §6.2; run `npx drizzle-kit generate`; add the pg_trgm extension and trigram index to the migration; implement `runMigrations` and `DatabaseModule` (a `pg.Pool` from `DATABASE_URL`, closed in `onApplicationShutdown`).
-- [ ] **Step 5:** Run `npm run test:e2e -- schema` → PASS.
-- [ ] **Step 6:** Add a `postgres:17-alpine` service with a `pg_isready` healthcheck and a named volume to `docker-compose.yml`. Add the DB ping to `/health`.
-- [ ] **Step 7:** Verify `docker compose up -d postgres && npm run build && node dist/database/migrate.js` succeeds; `\d workout_sets` in psql shows the generated columns, `performed_at timestamptz` and both indexes, the PR index with its `INCLUDE` columns.
+- [x] **Step 3:** Run `npm run test:e2e -- schema` → FAIL (tables missing).
+- [x] **Step 4:** Write `schema.ts` with every column, constraint and index from spec §6.2; run `npx drizzle-kit generate`; add the pg_trgm extension and trigram index to the migration; implement `runMigrations` and `DatabaseModule` (a `pg.Pool` from `DATABASE_URL`, closed in `onApplicationShutdown`).
+- [x] **Step 5:** Run `npm run test:e2e -- schema` → PASS.
+- [x] **Step 6:** Add a `postgres:17-alpine` service with a `pg_isready` healthcheck and a named volume to `docker-compose.yml`. Add the DB ping to `/health`.
+- [x] **Step 7:** Verify `docker compose up -d postgres && npm run build && node dist/database/migrate.js` succeeds; `\d workout_sets` in psql shows the generated columns, `performed_at timestamptz` and both indexes, the PR index with its `INCLUDE` columns.
 - [ ] **Step 8:** Ask, then commit: `[Feat] Add PostgreSQL schema, migrations and test database`.
 
 ## Phase 2 — Domain core (no framework, no database)
