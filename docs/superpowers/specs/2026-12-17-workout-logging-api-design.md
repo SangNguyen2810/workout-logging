@@ -145,7 +145,7 @@ idempotency_keys (
   user_id      text NOT NULL REFERENCES users,
   key          text NOT NULL,                -- Idempotency-Key header, 1–255 visible ASCII characters
   request_hash text NOT NULL,                -- SHA-256 of the validated body, keys sorted
-  response     jsonb,                        -- the 201 body, stored before commit
+  response     json,                         -- the 201 body, stored before commit
   created_at   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, key)
 )
@@ -210,7 +210,7 @@ erDiagram
         text user_id PK, FK
         text key PK
         text request_hash
-        jsonb response
+        json response
         timestamptz created_at
     }
 ```

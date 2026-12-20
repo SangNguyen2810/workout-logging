@@ -38,7 +38,7 @@ idempotency_keys (
   user_id      text NOT NULL REFERENCES users,
   key          text NOT NULL,
   request_hash text NOT NULL,      -- SHA-256 of the canonical JSON body
-  response     jsonb,              -- the 201 body
+  response     json,               -- the 201 body, kept byte for byte
   created_at   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, key)
 )
@@ -83,6 +83,7 @@ Add `UNIQUE (user_id, exercise_id, performed_at)` to `workout_entries` and rejec
   1. `INSERT INTO idempotency_keys (user_id, key, request_hash) … ON CONFLICT DO NOTHING RETURNING key`.
   2. Row inserted: log the entries as usual, then store the `201` body in `response` before commit.
   3. No row (the key exists): read it. A different `request_hash` is `409 CONFLICT` ("Idempotency-Key was already used with a different request"). The same hash returns the stored body with `201` and the header `Idempotent-Replayed: true`, and nothing is written.
+- **Stored as `json`, not `jsonb`:** `jsonb` re-sorts object keys, so a replay would carry the same data in a different order. `json` keeps the text as written, and a replay is byte-for-byte the first response.
 - **Concurrency:** a second request with the same key blocks on the primary key until the first transaction ends. If the first committed, the second replays it. If it rolled back, the second goes ahead as a new request.
 - **Failures:** a request that fails (validation, unknown user, database error) stores nothing, so the client can retry with the same key.
 - **Retention:** keys are kept for now. A scheduled purge of keys older than 24 hours is listed under "at scale".

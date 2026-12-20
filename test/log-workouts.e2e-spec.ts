@@ -221,7 +221,7 @@ describe('POST /users/:userId/workouts', () => {
     const again = await post('u1', { entries: [validEntry] })
       .set('Idempotency-Key', 'k1')
       .expect(201);
-    expect(again.body).toEqual(first.body);
+    expect(again.text).toBe(first.text);
     expect(again.headers['idempotent-replayed']).toBe('true');
     expect(await countRows(workoutEntries)).toBe(1);
   });
