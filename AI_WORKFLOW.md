@@ -49,7 +49,28 @@ I also asked Claude to explain why `performedAt` needs to be stored at all, so t
 
 **How it was corrected.** The decision order was caught when re-reading the diff and fixed straight away. For the test reset, the catalog service got a public `sync()` method, called at startup and by integration suites after each reset, so tests always run against the real catalog. Both fixes are in the committed spec and plan.
 
-## A rejected AI suggestion
+### 3. A concurrency bug the first test couldn't catch
+
+**What the AI produced.** The plan created exercises on the fly with `INSERT … ON CONFLICT DO NOTHING`, one name after another in request order. Two requests adding the same new exercises in opposite orders could each lock one row and wait for the other's: a deadlock, returned to the client as a `500`. The first regression test Claude wrote for it passed even without a fix. A single burst of concurrent requests rarely hits the timing window, so the test proved nothing.
+
+**How it was corrected.** A regression test only counts once it has been seen failing. A heavier stress run reproduced the bug: without sorting, 6 of 120 concurrent requests failed with a deadlock. The fix inserts names in sorted order, so every transaction takes its locks in the same order. The test was rewritten to the heavier form and checked both ways: it fails without the sort and passes with it.
+
+### 4. Green tests built on a wrong assumption
+
+Twice, code matched its tests and the plan, yet behaved wrongly once the real app ran, because the tests shared the plan's wrong assumption:
+
+- **The exception filter.** The plan assumed body parser errors reach the filter as raw parser errors. Nest's Express adapter wraps them in an `HttpException`, so malformed JSON came back with the parser's own message instead of "Malformed JSON body", and with `requestId: null`, because the body parser ran before the request id was assigned. The unit tests used the raw form, so they passed. Caught with curl against the built app. Fixed by reading the wrapped `cause` and assigning the request id in middleware ahead of the body parser. The wrapped form was added to the tests.
+- **Replayed responses.** The spec stored the response of an idempotent request as `jsonb`, and the e2e test compared parsed bodies. `jsonb` re-sorts object keys, so a replay carried the same data in a different order, which a client comparing or hashing raw bodies would see as a different response. Caught while capturing real responses for the README. The column is now `json`, and the test compares the raw text. It was checked to fail on `jsonb` first.
+
+**What changed in how I work.** Each task now ends with a check against the running service (curl, `docker compose` from a clean clone), not only the test suite.
+
+### 5. The plan assumed an older framework scaffold
+
+**What the AI produced.** The plan expected the NestJS 12 CLI to generate a CommonJS project with Jest and ESLint, as earlier versions did. It actually generates an ESM project with Vitest and oxlint, plus a hosted telemetry module (`@nestjs/observe`) that sends traces to a third-party service.
+
+**How it was corrected.** Caught on the first task, before any feature code. Claude stopped, explained the difference and gave options. I kept Vitest and oxlint, because Jest needs workarounds to load ESM-only Nest packages, and dropped the telemetry module, because the service shouldn't send data to a third party by default. The spec and plan were updated to match.
+
+## Rejected AI suggestions
 
 ### Muscle groups as an array attribute on `exercises`
 
@@ -64,6 +85,12 @@ I also asked Claude to explain why `performedAt` needs to be stored at all, so t
 
 Claude agreed and wrote up the three options (text array, lookup plus join table, enum array) in [0003](docs/engineering/0003-muscle-groups.md), with the lookup and join table as the decision.
 
+### A separate `(entry_id)` index on `workout_sets`
+
+**What the AI suggested.** The spec Claude drafted listed a separate `(entry_id)` index for loading the sets of a history page.
+
+**Why I rejected it.** The `UNIQUE (entry_id, set_number)` index already serves that lookup and returns the sets in order. A second index would only add write cost to every logged set. I asked for it to be removed from the schema, the migration and every doc, not just from the code.
+
 ## Prompting strategy
 
 - **Docs are the context.** The approved design spec, the implementation plan and the engineering docs live in the repository and are what Claude works from. Decisions are written down once and referenced, not re-explained in every prompt.
@@ -73,6 +100,10 @@ Claude agreed and wrote up the three options (text array, lookup plus join table
 - **Decisions become engineering docs.** Each significant decision is written to `docs/engineering/` with the problem, exactly the three best options with pros and cons, the decision and its consequences. Then the spec and plan are updated to match, so they never disagree.
 - **Small, task-sized prompts.** Work goes one plan task or one decision at a time, never "build the whole service". Each task has its own tests and verification and ends with a proposed commit that I approve.
 - **Verification before "done".** Claude must run the checks and show the output before claiming something works. After bulk doc edits, it searches the docs for leftover references to the old design.
+- **A test must be seen failing.** For a bug fix, Claude shows the test failing without the fix before it counts as a regression test (see example 3).
+- **Check the running service, not only the tests.** Each task ends with curl against the built app or a clean `docker compose up`, because tests can share the plan's wrong assumptions (see example 4).
+- **Numbers and facts come from tool output.** Benchmark figures, versions and query plans in docs are copied from what the scripts and the database printed, never written from memory. Every claim in a doc is checked against that output before the doc is called done.
+- **One plan task per approval.** Implementation runs one plan task at a time: Claude reports what changed and how it was verified, and I approve the commit before the next task starts. A deviation from the plan is explained and agreed before it is made.
 - **Nothing outward without approval.** Commits and pushes happen only when I ask. Claude proposes the message, and I review it first.
 
 ## Notes
@@ -80,7 +111,7 @@ Claude agreed and wrote up the three options (text array, lookup plus join table
 Dated notes added during implementation when AI output needs correcting or a suggestion is rejected.
 
 - 2026-12-19/20: Timezone design moved from a local `DATE` to `timestamptz`-only storage with a per-user timezone (see example 1).
-- 2026-12-20: Muscle groups moved from an array attribute to lookup and join tables (see the rejected suggestion). The catalog test reset was fixed (see example 2).
+- 2026-12-20: Muscle groups moved from an array attribute to lookup and join tables (see the first rejected suggestion). The catalog test reset was fixed (see example 2).
 - 2026-12-20: Asked for an ERD to explain how the tables relate, the AI built a separate web page instead of adding the diagram to the spec. Replaced with a Mermaid ER diagram under the data model in the design spec, where it is versioned with the schema.
 - 2026-12-20: A review pass over the AI-written spec, plan and engineering docs found defects in earlier AI output. The plan built the `muscleGroup` validation schemas at module init from a catalog that only synced afterwards, so every muscle group filter would have returned 400. Doc 0001 said "we chose D" where only options A–C exist. The PR response wasn't under `data` like every other endpoint. The day-range SQL `($to + 1)` doesn't run on a text parameter. All were fixed. The same review led to idempotency keys ([0004](docs/engineering/0004-idempotent-logging.md)), local noon for date-only entries, a covering PR index, cursors bound to their filters and a curated `/exercises` list.
 - 2026-12-20: The AI-written plan assumed the NestJS 12 CLI generates a CommonJS project with Jest and ESLint. It actually generates an ESM project with Vitest and oxlint, and wires in a hosted telemetry module (`@nestjs/observe`) that sends traces to a third-party service. Caught when scaffolding Task 1. I chose to keep Vitest and oxlint (Jest needs workarounds to load ESM-only Nest packages) and dropped the telemetry module. The spec and plan were updated to match.
