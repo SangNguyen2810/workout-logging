@@ -658,7 +658,8 @@ it('never returns another user\'s entries', ...);
 ### Task 12: Personal records (GET)
 
 **Files:**
-- Create: `src/personal-records/personal-records.schemas.ts`, `src/personal-records/personal-records.repository.ts`, `src/personal-records/personal-records.service.ts`, `src/personal-records/personal-records.controller.ts`, `src/personal-records/personal-records.module.ts`
+- Create: `src/personal-records/personal-records.schemas.ts`, `src/personal-records/personal-records.repository.ts`, `src/personal-records/personal-records.service.ts`, `src/personal-records/personal-records.controller.ts`, `src/personal-records/personal-records.module.ts`, `src/database/local-days.ts` (`onOrAfterLocalDay`, `onOrBeforeLocalDay`: the `AT TIME ZONE` bounds, shared with history)
+- Modify: `src/common/clock.ts` (adds `fixedClock(iso)`, used by unit tests and re-exported by `test/support/app.ts`)
 - Test: `src/personal-records/personal-records.schemas.spec.ts`, `src/personal-records/personal-records.service.spec.ts`, `test/personal-records.e2e-spec.ts`
 
 **Interfaces:**
@@ -667,11 +668,11 @@ it('never returns another user\'s entries', ...);
 - Produces type: `type PrQuery = z.infer<typeof prQuerySchema>`.
 - Produces: `type Metric = 'maxWeight' | 'maxVolume' | 'bestEstimated1RM'` mapped to columns `weight_kg`, `volume_kg`, `e1rm_kg`.
 - Produces: `PersonalRecordsRepository.best(userId: string, exerciseId: number, metric: Metric, range: DateRange | null, timeZone: string): Promise<BestSetRow | null>` where `BestSetRow = { weight: number; unit: Unit; weightKg: number; reps: number; performedAt: Date; valueKg: number }`. The range (local days) becomes UTC bounds with `AT TIME ZONE` as in Task 11; ordering is `ORDER BY <column> DESC, performed_at ASC, id ASC LIMIT 1`.
-- Produces: `PersonalRecordsService.get(userId: string, q: PrQuery)` → `{ data, message }` as in spec §6.5. It calls `requireUser`, then `resolvePeriods(q, clock.today(user.timezone))`. Each record is `{ value, reps, weight, performedAt, date }` with `date = localDate(performedAt, user.timezone)`: `weight` comes from `UnitConverter.present`; `maxWeight.value` equals that weight; volume and estimated 1RM values are `round2(fromKg(valueKg, unit))`, converted from the stored kg metric rather than multiplied from an already rounded weight. `change[metric] = round2(current.value − previous.value)`, or `null` if either is missing; `change` is absent when there is no `previous`. `message` is `"No sets logged for this exercise"` when `allTime` has no records, and otherwise `null`.
+- Produces: `PersonalRecordsService.get(userId: string, q: PrQuery)` → `{ data, message }` as in spec §6.5. It calls `requireUser`, then `resolvePeriods(q, clock.today(user.timezone))`. Each record is `{ value, reps, weight, performedAt, date }` with `date = localDate(performedAt, user.timezone)`: `weight` comes from `UnitConverter.present`; `maxWeight.value` equals that weight; volume and estimated 1RM values are `round2(fromKg(valueKg, unit))`, converted from the stored kg metric rather than multiplied from an already rounded weight. `change[metric] = round2(current.value − previous.value)`, or `null` if either is missing; `change` is absent when there is no `previous`. `message` is `"No sets logged for this exercise"` when `allTime` has no records, and otherwise `null`. `exercise` is `null` when the name matches no exercise.
 
-- [ ] **Step 1: Write failing schema tests:** `from` without `to` → path `to`; `compareFrom` without `from`/`to` → error; `compareFrom > compareTo` → path `compareTo`; missing `exercise` → path `exercise`; `unit=stone` → path `unit`.
-- [ ] **Step 2: Write failing service unit tests** with a fake repository, fake users service and fixed clock: `change` arithmetic; `null` change when one period is empty; volume `value` converted to lb from the kg metric (8 × 185 lb read in lb is exactly 1480; read in kg it is 671.32); previous period omitted when only `from`/`to` are given.
-- [ ] **Step 3: Write failing integration tests:**
+- [x] **Step 1: Write failing schema tests:** `from` without `to` → path `to`; `compareFrom` without `from`/`to` → error; `compareFrom > compareTo` → path `compareTo`; missing `exercise` → path `exercise`; `unit=stone` → path `unit`.
+- [x] **Step 2: Write failing service unit tests** with a fake repository, fake users service and fixed clock: `change` arithmetic; `null` change when one period is empty; volume `value` converted to lb from the kg metric (8 × 185 lb read in lb is exactly 1480; read in kg it is 671.32); previous period omitted when only `from`/`to` are given.
+- [x] **Step 3: Write failing integration tests:**
 
 ```ts
 // clock fixed to 2026-12-17T05:00:00Z; u1 is Asia/Ho_Chi_Minh; seed u1 Bench Press (performedAt at 03:00Z, 10:00 local):
@@ -712,9 +713,9 @@ it('resolves aliases', ...);   // exercise=barbell bench press → same PRs
 it('supports custom ranges with an explicit comparison', ...);
 ```
 
-- [ ] **Step 4:** Run `npm test -- personal-records && npm run test:e2e -- personal-records` → FAIL.
-- [ ] **Step 5:** Implement. Run the three `best` queries per period with `Promise.all`. Check with `EXPLAIN` that each is an `Index Only Scan`.
-- [ ] **Step 6:** Run → PASS.
+- [x] **Step 4:** Run `npm test -- personal-records && npm run test:e2e -- personal-records` → FAIL.
+- [x] **Step 5:** Implement. Run the three `best` queries per period with `Promise.all`. Check with `EXPLAIN` that each is an `Index Only Scan`. (Checked on scratch data: a range query is an `Index Only Scan` with 0 heap fetches; the all-time query picked a sequential scan there only because one user's one exercise was the whole table. Task 14 re-checks on the 50k seed.)
+- [x] **Step 6:** Run → PASS.
 - [ ] **Step 7:** Ask, then commit: `[Feat] Add personal records with period comparison`.
 
 ## Phase 4 — Production readiness and documentation

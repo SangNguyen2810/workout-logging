@@ -4,6 +4,10 @@ import type { CursorPosition } from '../common/cursor.js';
 import type { IsoDate } from '../common/dates.js';
 import { DRIZZLE, type Db, type Tx } from '../database/database.module.js';
 import {
+  onOrAfterLocalDay,
+  onOrBeforeLocalDay,
+} from '../database/local-days.js';
+import {
   idempotencyKeys,
   workoutEntries,
   workoutSets,
@@ -45,12 +49,8 @@ export class WorkoutsRepository {
     const conditions: (SQL | undefined)[] = [
       eq(e.userId, q.userId),
       q.exerciseIds ? inArray(e.exerciseId, q.exerciseIds) : undefined,
-      q.from
-        ? sql`${e.performedAt} >= (${q.from}::timestamp AT TIME ZONE ${q.timeZone})`
-        : undefined,
-      q.to
-        ? sql`${e.performedAt} < ((${q.to}::date + 1)::timestamp AT TIME ZONE ${q.timeZone})`
-        : undefined,
+      q.from ? onOrAfterLocalDay(e.performedAt, q.from, q.timeZone) : undefined,
+      q.to ? onOrBeforeLocalDay(e.performedAt, q.to, q.timeZone) : undefined,
       q.after
         ? sql`(${e.performedAt}, ${e.id}) < (${q.after.performedAt.toISOString()}::timestamptz, ${q.after.id}::bigint)`
         : undefined,

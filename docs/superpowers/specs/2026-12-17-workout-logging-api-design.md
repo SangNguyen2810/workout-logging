@@ -307,7 +307,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
   "change":   { "maxWeight": 5, "maxVolume": -40, "bestEstimated1RM": 2.5 } },
   "message": null }
 ```
-- A period with no sets has `records: null`, and `change` is `null` for that metric. An exercise the client never logged, or one that doesn't exist, returns `200` with every record `null` and `message: "No sets logged for this exercise"`, not `404`.
+- A period with no sets has `records: null`, and `change` is `null` for that metric. An exercise the client never logged, or one that doesn't exist, returns `200` with every record `null` and `message: "No sets logged for this exercise"`, not `404`. For a name that matches no exercise at all, `exercise` is `null`.
 - **Epley:** `weight × (1 + reps/30)`, applied to every set including 1-rep sets, so a 1-rep set's estimated 1RM is 3.3% above its weight. The README notes this.
 - **Record values:** `weight` is presented like history (unchanged when the unit matches the stored one). `maxWeight.value` equals that weight. Volume and estimated 1RM values are converted from the stored kg metric, `round2(fromKg(value_kg, unit))`, never multiplied from an already rounded weight.
 - **Bodyweight sets** (weight 0) count like any other: an exercise only ever logged at 0 has records of 0 for every metric. The README notes this.

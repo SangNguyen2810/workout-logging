@@ -9,6 +9,7 @@ import { validateEnv, type Env } from './config/env.schema.js';
 import { DatabaseModule } from './database/database.module.js';
 import { ExercisesModule } from './exercises/exercises.module.js';
 import { HealthModule } from './health/health.module.js';
+import { PersonalRecordsModule } from './personal-records/personal-records.module.js';
 import { UsersModule } from './users/users.module.js';
 import { WorkoutsModule } from './workouts/workouts.module.js';
 
@@ -35,6 +36,7 @@ import { WorkoutsModule } from './workouts/workouts.module.js';
     ExercisesModule,
     UsersModule,
     WorkoutsModule,
+    PersonalRecordsModule,
   ],
   providers: [{ provide: APP_FILTER, useClass: AllExceptionsFilter }],
 })

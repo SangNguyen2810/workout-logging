@@ -3,18 +3,10 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { AppModule } from '../../src/app.module.js';
 import { CLOCK, type Clock } from '../../src/common/clock.js';
-import { localDate } from '../../src/common/dates.js';
 import { configureApp } from '../../src/configure-app.js';
 import { DRIZZLE, type Db } from '../../src/database/database.module.js';
 
-/** A clock frozen at one instant. */
-export function fixedClock(iso: string): Clock {
-  const now = new Date(iso);
-  return {
-    now: () => new Date(now),
-    today: (timeZone) => localDate(now, timeZone),
-  };
-}
+export { fixedClock } from '../../src/common/clock.js';
 
 export type TestApp = {
   app: NestExpressApplication;

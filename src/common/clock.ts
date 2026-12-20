@@ -20,6 +20,15 @@ export class SystemClock implements Clock {
   }
 }
 
+/** A clock frozen at one instant, for tests and scripts that need a fixed "now". */
+export function fixedClock(iso: string): Clock {
+  const now = new Date(iso);
+  return {
+    now: () => new Date(now),
+    today: (timeZone) => localDate(now, timeZone),
+  };
+}
+
 @Global()
 @Module({
   providers: [{ provide: CLOCK, useClass: SystemClock }],
