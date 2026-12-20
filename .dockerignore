@@ -1,0 +1,16 @@
+.git
+.gitignore
+node_modules
+dist
+coverage
+test
+docs
+*.md
+*.pdf
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+.vscode
+.idea
+.codegraph

@@ -50,7 +50,13 @@ export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 export class DatabaseModule implements OnApplicationShutdown {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
-  async onApplicationShutdown(): Promise<void> {
+  private readonly logger = new Logger('Database');
+
+  async onApplicationShutdown(signal?: string): Promise<void> {
     await this.pool.end();
+    this.logger.log(
+      { event: 'shutdown', signal: signal ?? null },
+      'Database pool closed',
+    );
   }
 }

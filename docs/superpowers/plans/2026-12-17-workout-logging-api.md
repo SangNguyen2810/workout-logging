@@ -728,10 +728,11 @@ it('supports custom ranges with an explicit comparison', ...);
 
 **Interfaces:**
 - Produces: a multi-stage image (`node:22-alpine`; build stage runs `npm ci && npm run build`; runtime stage has production deps only, runs as the `node` user, copies `dist`, `drizzle` and `config`). The entrypoint runs `node dist/database/migrate.js`; then, when `SEED_DEMO_USER=true`, `node dist/database/seed-demo-user.js` (`INSERT INTO users (id, name) VALUES ('demo-client', 'Demo client') ON CONFLICT DO NOTHING`); then `exec node dist/main.js`.
-- Produces: compose `app` service with `depends_on: postgres: condition: service_healthy`, port `3000:3000`, env from `.env.example` defaults (`NODE_ENV=production`, `SEED_DEMO_USER=true`), and a healthcheck on `/health`.
+- Produces: compose `app` service with `depends_on: postgres: condition: service_healthy`, port `3000:3000`, env from `.env.example` defaults (`NODE_ENV=production`, `SEED_DEMO_USER=true`), and a healthcheck on `/health`. `init: true` so signals reach the service and it shuts down cleanly; `DatabaseModule` logs `{ event: 'shutdown', signal }` once the pool is closed.
+- Produces: `seedDemoUser(databaseUrl)` exported from `seed-demo-user.ts`, covered by `test/seed-demo-user.e2e-spec.ts` (idempotent; leaves an existing `demo-client` unchanged).
 
-- [ ] **Step 1:** Write the Dockerfile, entrypoint and compose changes.
-- [ ] **Step 2:** Verify from a clean state: `docker compose down -v && docker compose up --build -d`, then `curl -fs localhost:3000/health` → `200`; `GET /users/demo-client` returns the demo client; POST a sample workout for it and GET it back; `docker compose logs app` shows JSON log lines with `requestId`; `docker compose stop app` logs a clean shutdown.
+- [x] **Step 1:** Write the Dockerfile, entrypoint and compose changes.
+- [x] **Step 2:** Verify from a clean state: `docker compose down -v && docker compose up --build -d`, then `curl -fs localhost:3000/health` → `200`; `GET /users/demo-client` returns the demo client; POST a sample workout for it and GET it back; `docker compose logs app` shows JSON log lines with `requestId`; `docker compose stop app` logs a clean shutdown.
 - [ ] **Step 3:** Ask, then commit: `[Feat] Add Docker image and compose stack`.
 
 ### Task 14: Seed data and performance check at 50k entries
