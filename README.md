@@ -516,6 +516,17 @@ npm run build
 npm run load:test   # k6 smoke test against the running service (needs k6; see Load testing)
 ```
 
+### CI/CD
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every pull request to `main`, on every push to `main`, and on demand. Every job must pass. See [decision 0005](docs/engineering/0005-ci-cd.md).
+
+| Job | What it runs |
+| --- | --- |
+| `checks` | `format:check`, `lint`, `build`, a typecheck of `scripts/`, and unit tests with coverage (uploaded as an artifact) |
+| `e2e` | every integration test, against a real PostgreSQL 17 (Testcontainers on the runner's Docker) |
+| `smoke` | builds the image, starts it with PostgreSQL through `docker compose`, waits for `/health`, reads `demo-client`, then runs the k6 smoke profile |
+| `publish` | only on a push to `main`, after the three jobs above pass: pushes the image to `ghcr.io/sangnguyen2810/workout-logging` as `sha-<short sha>` and `latest` |
+
 - **Unit tests** cover the pure parts with fakes and a fixed `Clock`:
   - unit conversion, round trips and rounding;
   - Epley, volume and record tie-breaking;

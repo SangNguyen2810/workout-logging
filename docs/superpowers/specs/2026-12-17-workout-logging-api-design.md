@@ -350,6 +350,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 - **Config:** `@nestjs/config`, with the environment validated by a Zod schema at boot (fail fast). Settings: `DATABASE_URL`, `PORT`, `LOG_LEVEL`, `EXERCISE_CATALOG_PATH`. There is no server timezone setting; every day calculation uses the user's timezone.
 - **Logging:** `nestjs-pino`, JSON to stdout, a request id on every line (taken from `x-request-id` or generated).
 - Graceful shutdown hooks; `/health` via `@nestjs/terminus`.
+- **CI/CD:** a GitHub Actions workflow runs on every pull request and push to `main`: format, lint, build, unit tests with coverage, every integration test against PostgreSQL 17 (Testcontainers), and a smoke test of the real image through `docker compose` plus the k6 smoke profile. After a push to `main` passes, the image is pushed to GHCR as `sha-<short sha>` and `latest` (see `docs/engineering/0005`).
 
 ### 6.10 Testing
 

@@ -12,3 +12,4 @@ Every doc has these sections: Status, Context, Options, Decision, Consequences. 
 | [0002](0002-performed-at.md) | Recording when a workout happened (`performedAt`) | Accepted |
 | [0003](0003-muscle-groups.md) | How we store muscle groups | Accepted |
 | [0004](0004-idempotent-logging.md) | Idempotent workout logging | Accepted |
+| [0005](0005-ci-cd.md) | Continuous integration and image publishing | Accepted |

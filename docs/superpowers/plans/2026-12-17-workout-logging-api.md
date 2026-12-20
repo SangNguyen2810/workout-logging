@@ -761,3 +761,17 @@ it('supports custom ranges with an explicit comparison', ...);
 - [x] **Step 3:** Verify every command in the README by running it from a fresh clone (`git clone . /tmp/<scratch>/check && cd … && docker compose up --build`), and that every curl example returns what the README shows.
 - [x] **Step 4:** Run the full suite: `npm run lint && npm run build && npm test && npm run test:e2e` → all pass.
 - [ ] **Step 5:** Ask, then commit: `[Docs] Add README and AI workflow notes`.
+
+### Task 16: CI/CD
+
+**Files:**
+- Create: `.github/workflows/ci.yml`, `docs/engineering/0005-ci-cd.md`
+- Modify: `package.json` (script `format:check`), `README.md` (CI/CD under Testing), `docs/engineering/README.md`
+
+**Interfaces:**
+- Produces: a workflow on pull requests to `main`, pushes to `main` and manual runs, with jobs `checks` (format, lint, build, scripts typecheck, unit tests with coverage), `e2e` (every integration test, real PostgreSQL 17 through Testcontainers), `smoke` (`docker compose up --build --wait`, `GET /users/demo-client`, k6 smoke profile) and `publish` (push to `main` only, after the other three: image to `ghcr.io/<owner>/workout-logging` tagged `sha-<short sha>` and `latest`). Only `publish` has `packages: write`.
+
+- [x] **Step 1:** Write the workflow, the decision doc and the docs changes.
+- [x] **Step 2:** Run every job's commands locally and lint the workflow with actionlint.
+- [ ] **Step 3:** Push a branch, open a pull request and confirm every job passes on GitHub.
+- [ ] **Step 4:** Ask, then commit: `[Feat] Add CI/CD workflow with GHCR publishing`.
