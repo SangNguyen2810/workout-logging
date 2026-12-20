@@ -82,7 +82,8 @@ export class ExerciseCatalogService implements OnModuleInit {
       const key = this.canonicalName(name);
       if (!wanted.has(key)) wanted.set(key, name.trim());
     }
-    const keys = [...wanted.keys()];
+    // Sorted, so concurrent requests adding the same new exercises lock their rows in one order (no deadlock).
+    const keys = [...wanted.keys()].sort();
     await this.repository.insertMissing(
       tx,
       keys.map((normalizedName) => ({

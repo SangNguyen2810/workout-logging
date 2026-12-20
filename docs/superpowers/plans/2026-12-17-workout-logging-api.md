@@ -508,7 +508,7 @@ it('returns 404 for an unknown user', async () => {
 ### Task 10: Log workouts (POST)
 
 **Files:**
-- Create: `src/workouts/workouts.repository.ts`, `src/workouts/workouts.service.ts`, `src/workouts/workouts.controller.ts`, `src/workouts/workouts.module.ts`, `src/workouts/idempotency.ts`
+- Create: `src/workouts/workouts.repository.ts`, `src/workouts/workouts.service.ts`, `src/workouts/workouts.controller.ts`, `src/workouts/workouts.module.ts`, `src/workouts/idempotency.ts`, `src/workouts/workout-views.ts` (`toEntryView`, the entry response mapping shared with history)
 - Test: `src/workouts/idempotency.spec.ts`, `test/log-workouts.e2e-spec.ts`
 
 **Interfaces:**
@@ -516,10 +516,11 @@ it('returns 404 for an unknown user', async () => {
 - Produces: `type WorkoutEntryView = { id: string; performedAt: string; date: IsoDate; exercise: { id: string; name: string; muscleGroups: string[] }; sets: Array<{ setNumber: number; reps: number; weight: number; unit: Unit }> }`. Reused by history (Task 11).
 - Produces (`idempotency.ts`): `requestHash(body: unknown): string`, SHA-256 hex of the body as JSON with object keys sorted recursively (array order kept). Unit test: the same body with keys in another order hashes the same; a changed set doesn't.
 - Produces: `WorkoutsService.log(userId: string, body: LogWorkoutsBody, idempotencyKey?: string): Promise<{ data: WorkoutEntryView[]; replayed: boolean }>` (`requireUser` first; then one `db.transaction`). With a key, the transaction starts with `INSERT INTO idempotency_keys (user_id, key, request_hash) VALUES (…) ON CONFLICT DO NOTHING RETURNING key`. No row back means the key exists (a concurrent holder is waited out by the primary key): select it; a different `request_hash` → `ConflictError('Idempotency-Key was already used with a different request')`; the same hash → return the stored `response` with `replayed: true` and write nothing. Otherwise: resolve exercises, multi-row insert of entries `RETURNING id`, one multi-row insert of all sets with denormalized `user_id`, `exercise_id`, `performed_at`, `weight_kg`, and, with a key, `UPDATE idempotency_keys SET response = …` before commit. A failed transaction rolls the key back too, so the client can retry with it.
-- Produces: `WorkoutsRepository.toViews(rows, timeZone): WorkoutEntryView[]` mapping shared with history; `date = localDate(performedAt, timeZone)`; the `unit` passed to `UnitConverter.present` is `undefined` here (as entered).
+- Produces: `toEntryView(entry, timeZone, units, targetUnit): WorkoutEntryView` in `workout-views.ts`, shared with history; `date = localDate(performedAt, timeZone)`; the `targetUnit` is `undefined` here (as entered).
+- `ExerciseCatalogService.resolveOrCreate` inserts missing exercises in sorted name order, so concurrent requests adding the same new exercises in different orders lock rows in one order and can't deadlock. A stress test (concurrent requests with the names in opposite orders) covers it; it failed without the sort.
 - `POST /users/:userId/workouts` → `201 { data: WorkoutEntryView[] }`, entries in request order. The controller builds the body pipe per request with `clock.now()`, reads the optional `Idempotency-Key` header through `idempotencyKeySchema`, and sets `Idempotent-Replayed: true` on a replay.
 
-- [ ] **Step 1: Write the failing integration tests:**
+- [x] **Step 1: Write the failing integration tests:**
 
 ```ts
 it('logs several exercises in one request with mixed units', async () => {
@@ -583,9 +584,9 @@ it('rejects an invalid userId', () => post('bad id!', { entries: [validEntry] })
 it('rejects a body over 1 MB', () => post('u1', { entries: [], pad: 'x'.repeat(1_100_000) }).expect(413));
 ```
 
-- [ ] **Step 2:** Run `npm run test:e2e -- log-workouts` → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run → PASS.
+- [x] **Step 2:** Run `npm run test:e2e -- log-workouts` → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Ask, then commit: `[Feat] Add bulk workout logging with idempotency keys`.
 
 ### Task 11: Workout history (GET)
