@@ -1,0 +1,83 @@
+# AI workflow
+
+How AI tools are used to build the workout logging service: which tools, where AI output was wrong or suboptimal and how it was corrected, which suggestions were rejected, and how prompts are structured.
+
+## Tools
+
+**Claude** (Claude Code in VS Code, Claude Opus model) with the **Superpowers** skill set. Claude works inside the repository: it reads the code and docs, proposes changes, edits files and runs commands. Every design decision, commit and push needs explicit approval first.
+
+| Area | How AI is used |
+| --- | --- |
+| Architecture | Brainstorming the design spec (`docs/superpowers/specs/`), comparing approaches (data model, timezone strategy, muscle group storage), and writing engineering decision records (`docs/engineering/`) with three options each and their pros and cons. |
+| Planning | Turning the approved spec into a task-by-task implementation plan (`docs/superpowers/plans/`), with interfaces, test cases and verification steps for each task. |
+| Coding | Implementing one plan task at a time, test first, against the interfaces the plan defines. |
+| Testing | Writing failing unit and integration tests before each implementation (red → green), and checking edge cases the spec calls out (timezone day boundaries, unit round-trips, cursor walks, concurrent writes). |
+| Debugging | Reproducing a failure and finding its root cause before changing code. |
+| Documentation | Design spec, plan, engineering docs, README and this file. Claude drafts; every doc is reviewed and changed before it's committed. |
+
+Superpowers skills used:
+
+- **brainstorming**: shapes the design through questions before anything is written.
+- **writing-plans**: turns the spec into small, verifiable tasks.
+- **test-driven-development** and **subagent-driven-development / executing-plans**: implement the plan task by task.
+- **verification-before-completion**: no "done" claim without running the checks and reading the output.
+- **systematic-debugging**: root cause first, then the fix.
+
+## Where AI output was wrong or suboptimal
+
+### 1. Workout times: the first designs didn't handle timezones well
+
+**What the AI produced.** The first design stored the workout day as a Postgres `DATE` and took "today" from one server-wide `APP_TIMEZONE` setting. When asked whether dates should be stored in UTC, Claude defended that design. It did point out the flaw: with clients in different timezones, "today" and the "this month vs last month" comparison can be off by a day near midnight.
+
+When I chose a per-user timezone in a new `users` table, Claude's next proposal stored **two** columns: `performed_at timestamptz` and a `performed_on DATE` computed on write. That's two values that must always agree, a migration whenever a user changes timezone, and an extra sort column for ordering within a day. One draft also had a confused bullet comparing index sizes of `timestamptz` and `date`, which was wrong and was removed in review.
+
+**How it was corrected.** I asked why we don't use `timestamptz` for every time value. Storing only `performed_at` and computing the local day on read from the user's timezone turned out to be simpler on every count:
+
+- One source of truth.
+- No migration when a user changes timezone.
+- Ordering within a day comes for free (`performed_at DESC, id DESC`).
+- Day filters still use the index, because local day bounds are turned into constant UTC instants in SQL (`$from::timestamp AT TIME ZONE $tz`).
+
+I also asked Claude to explain why `performedAt` needs to be stored at all, so the reasoning is written down. The result is recorded in [0001](docs/engineering/0001-date-time-storage.md) and [0002](docs/engineering/0002-performed-at.md), and the spec and plan were updated to match.
+
+### 2. Muscle group tables: mistakes caught while applying the change
+
+**What the AI produced.** When the muscle group lookup and join tables were applied to the spec and plan, two problems showed up:
+
+- Claude inserted the new key decision as item 7 *above* item 6 in the spec's decision list.
+- More important: the test helper in the plan that resets the database between tests truncated the `exercises` table. The app loads and syncs the exercise catalog once at startup, so every integration test after a reset would have run against an empty catalog. With the new `muscle_groups` and `exercise_muscle_groups` tables in the truncate list, it would have wiped those too. This had been in the earlier AI-generated plan and went unnoticed until the catalog design changed.
+
+**How it was corrected.** The decision order was caught when re-reading the diff and fixed straight away. For the test reset, the catalog service got a public `sync()` method, called at startup and by integration suites after each reset, so tests always run against the real catalog. Both fixes are in the committed spec and plan.
+
+## A rejected AI suggestion
+
+### Muscle groups as an array attribute on `exercises`
+
+**What the AI suggested.** The original design, drafted with Claude, stored muscle groups as an attribute on the exercise: `exercises.muscle_groups text[]` with a GIN index. The list of valid groups existed only as validation of the config file.
+
+**Why I rejected it.** Muscle groups are part of the domain, not free text attached to an exercise. I asked for a separate table instead:
+
+- **Integrity in the database.** With an array, a typo like `quad` instead of `quads` can be stored as a new, silently different group. With a `muscle_groups` table and an `exercise_muscle_groups` join table, foreign keys reject it.
+- **Something the API can expose.** Each group gets a display name, and `GET /muscle-groups` can list them for client pickers. A filter like `muscleGroup=chst` returns a clear `400` with the valid list instead of an empty result that looks like "no workouts".
+- **Easy to extend.** A primary or secondary role per exercise can be added later as a column on the join table.
+- **Still config-driven.** The groups are still defined in `config/exercises.json` and synced at startup, so adding a group needs no code change or migration. A Postgres enum array would have needed one.
+
+Claude agreed and wrote up the three options (text array, lookup plus join table, enum array) in [0003](docs/engineering/0003-muscle-groups.md), with the lookup and join table as the decision.
+
+## Prompting strategy
+
+- **Docs are the context.** The approved design spec, the implementation plan and the engineering docs live in the repository and are what Claude works from. Decisions are written down once and referenced, not re-explained in every prompt.
+- **Rules files.** A global `CLAUDE.md` sets the workflow for every task: requirements → plan → implementation → verification → wrap-up, with an approval gate between each step. Persistent memory files hold project rules: the commit message format (`[Type] Short summary`), no AI attribution lines in commits, and docs written as for a real product.
+- **Options with a recommendation, then I decide.** For every open design point Claude gives concrete options, the trade-offs and a recommended default, often as structured multiple-choice questions. I pick, change or reject. When an answer is unclear I ask for an explanation before deciding ("why do we need to store `performedAt`?").
+- **Challenge the output.** I question proposals instead of accepting the first one ("how about `timestamptz` for every date?", "should muscle groups be a separate table?"). Both changed the design for the better.
+- **Decisions become engineering docs.** Each significant decision is written to `docs/engineering/` with the problem, exactly the three best options with pros and cons, the decision and its consequences. Then the spec and plan are updated to match, so they never disagree.
+- **Small, task-sized prompts.** Work goes one plan task or one decision at a time, never "build the whole service". Each task has its own tests and verification and ends with a proposed commit that I approve.
+- **Verification before "done".** Claude must run the checks and show the output before claiming something works. After bulk doc edits, it searches the docs for leftover references to the old design.
+- **Nothing outward without approval.** Commits and pushes happen only when I ask. Claude proposes the message, and I review it first.
+
+## Notes
+
+Dated notes added during implementation when AI output needs correcting or a suggestion is rejected.
+
+- 2026-12-19/20: Timezone design moved from a local `DATE` to `timestamptz`-only storage with a per-user timezone (see example 1).
+- 2026-12-20: Muscle groups moved from an array attribute to lookup and join tables (see the rejected suggestion). The catalog test reset was fixed (see example 2).

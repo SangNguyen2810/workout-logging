@@ -106,7 +106,7 @@ Dockerfile, docker-compose.yml, .env.example, README.md, AI_WORKFLOW.md
 ### Task 1: Project scaffold, config, logging, health
 
 **Files:**
-- Create: `package.json`, `tsconfig.json`, `tsconfig.build.json`, `nest-cli.json`, `jest.config.ts`, `test/jest-e2e.config.ts`, `.gitignore`, `.env.example`, `.prettierrc`, `eslint.config.mjs`, `AI_WORKFLOW.md`
+- Create: `package.json`, `tsconfig.json`, `tsconfig.build.json`, `nest-cli.json`, `jest.config.ts`, `test/jest-e2e.config.ts`, `.gitignore`, `.env.example`, `.prettierrc`, `eslint.config.mjs`
 - Create: `src/main.ts`, `src/app.module.ts`, `src/config/env.schema.ts`, `src/health/health.controller.ts`, `src/health/health.module.ts`
 - Test: `src/config/env.schema.spec.ts`
 
@@ -134,7 +134,7 @@ it('lists every invalid key', () => {
 - [ ] **Step 5:** Implement `src/config/env.schema.ts`.
 - [ ] **Step 6:** Run `npm test -- env.schema` → PASS.
 - [ ] **Step 7:** Wire `ConfigModule.forRoot({ isGlobal: true, validate: validateEnv })` and `LoggerModule.forRootAsync` (nestjs-pino: level from config; `genReqId` uses the `x-request-id` header or `randomUUID()` and echoes it in the response header; `pino-pretty` transport only when `NODE_ENV !== 'production'`; redact `req.headers.authorization`). In `main.ts`: `bufferLogs: true`, `app.useLogger(app.get(Logger))`, `enableShutdownHooks()`, JSON body limit `1mb`. Add `GET /health` with `HealthCheckService` (database check is added in Task 2).
-- [ ] **Step 8:** Create `AI_WORKFLOW.md` with headings `## Tools`, `## Prompting approach`, `## Notes` (empty list).
+- [ ] **Step 8:** `AI_WORKFLOW.md` already exists at the repo root. Don't recreate it; add dated bullets under its `## Notes` as tasks go.
 - [ ] **Step 9:** Verify `npm run build && npm run lint && npm test` all pass; `DATABASE_URL=postgres://x npm run start` logs JSON-capable output and `curl localhost:3000/health` returns `200`.
 - [ ] **Step 10:** Ask, then commit: `[Feat] Scaffold NestJS service with config, logging and health check`.
 
@@ -710,7 +710,7 @@ it('supports custom ranges with an explicit comparison', ...);
 - Modify: `README.md`, `AI_WORKFLOW.md`
 
 - [ ] **Step 1:** Write `README.md` with these sections: Overview; Architecture (Mermaid diagram of modules and request flow); Running locally (`docker compose up`, plus the non-Docker steps); Configuration (env table); API reference (users, workout, exercise and muscle group endpoints, each with request and response examples, query parameters, and an error code table); Data model and indexing (tables, why muscle groups are a lookup and join table, why the set columns are denormalized, generated columns, every index and the query it serves); Timezone strategy (UTC `timestamptz` storage, per-user timezone with the Ho Chi Minh default, local days computed on read, what happens on a timezone change; summarize and link `docs/engineering/0001` and `0002`); Concurrency; Performance (link to `docs/performance.md` with headline numbers); Design decisions and trade-offs (including Epley at 1 rep, the global catalog, Drizzle, NestJS 12 without nestjs-zod); What would change at scale (stored all-time PRs, idempotency keys, read replicas, partitioning `workout_sets` by user hash, a catalog admin API, caching PRs); Testing (how to run, what each layer covers).
-- [ ] **Step 2:** Finish `AI_WORKFLOW.md` from the notes collected during the tasks: tools and what each was used for, at least two wrong or suboptimal outputs with the fix, at least one rejected suggestion with the reason, and the prompting approach (design doc and plan as context, task-sized prompts, project rules). Content comes from the user's real notes; ask the user to fill any gaps rather than inventing them.
+- [ ] **Step 2:** Update `AI_WORKFLOW.md` with what the implementation tasks added: new wrong or suboptimal outputs and rejected suggestions from `## Notes`, and any change to the tools or prompting approach. Content comes from the user's real notes; ask the user to fill any gaps rather than inventing them.
 - [ ] **Step 3:** Verify every command in the README by running it from a fresh clone (`git clone . /tmp/<scratch>/check && cd … && docker compose up --build`), and that every curl example returns what the README shows.
 - [ ] **Step 4:** Run the full suite: `npm run lint && npm run build && npm test && npm run test:e2e` → all pass.
 - [ ] **Step 5:** Ask, then commit: `[Docs] Add README and AI workflow notes`.
