@@ -6,7 +6,7 @@
 
 **Architecture:** Feature modules (`users`, `exercises`, `workouts`, `personal-records`) over a Drizzle data layer. Pure domain code (units, PR math, dates and timezones, cursors, name normalization) has no framework dependencies and is unit-tested in isolation. Endpoints are covered by integration tests against a real Postgres in Testcontainers.
 
-**Tech Stack:** Node 22, NestJS 12 (Express), TypeScript strict, PostgreSQL 17, Drizzle ORM + drizzle-kit + `pg`, Zod 4, nestjs-pino, @nestjs/config, @nestjs/terminus, Jest + Supertest + @testcontainers/postgresql.
+**Tech Stack:** Node 22, NestJS 12 (Express), TypeScript strict, PostgreSQL 17, Drizzle ORM + drizzle-kit + `pg`, Zod 4, nestjs-pino, @nestjs/config, @nestjs/terminus, Vitest + Supertest + @testcontainers/postgresql, oxlint. The project is ESM (NestJS 12 packages are ESM only): relative imports end in `.js`, and `import.meta.dirname` replaces `__dirname`.
 
 **Spec:** `docs/superpowers/specs/2026-12-17-workout-logging-api-design.md`. Date and time decisions: `docs/engineering/0001-date-time-storage.md`, `docs/engineering/0002-performed-at.md`. Muscle group storage: `docs/engineering/0003-muscle-groups.md`. Idempotent logging: `docs/engineering/0004-idempotent-logging.md`.
 
@@ -109,7 +109,7 @@ Dockerfile, docker-compose.yml, .env.example, README.md, AI_WORKFLOW.md
 ### Task 1: Project scaffold, config, logging, health
 
 **Files:**
-- Create: `package.json`, `tsconfig.json`, `tsconfig.build.json`, `nest-cli.json`, `jest.config.ts`, `test/jest-e2e.config.ts`, `.gitignore`, `.env.example`, `.prettierrc`, `eslint.config.mjs`
+- Create: `package.json`, `tsconfig.json`, `tsconfig.build.json`, `nest-cli.json`, `vitest.config.ts`, `vitest.config.e2e.ts`, `.gitignore`, `.env.example`, `.prettierrc`, `.oxlintrc.json`
 - Create: `src/main.ts`, `src/app.module.ts`, `src/config/env.schema.ts`, `src/health/health.controller.ts`, `src/health/health.module.ts`
 - Test: `src/config/env.schema.spec.ts`
 
@@ -117,9 +117,9 @@ Dockerfile, docker-compose.yml, .env.example, README.md, AI_WORKFLOW.md
 - Produces: `envSchema` (Zod) and `type Env = z.infer<typeof envSchema>` with `DATABASE_URL: string`, `PORT: number` (default 3000), `LOG_LEVEL` (`fatal|error|warn|info|debug|trace`, default `info`), `EXERCISE_CATALOG_PATH` (default `config/exercises.json`). `validateEnv(raw: Record<string, unknown>): Env` throws with every invalid key listed.
 - Produces: `ConfigService<Env, true>` available globally.
 
-- [ ] **Step 1:** Scaffold with `npx @nestjs/cli@12 new . --package-manager npm --skip-git --strict`, then remove the sample controller/service/spec. Add `"engines": { "node": ">=22" }`. Merge `.gitignore`: keep the existing `*.pdf` line and add `node_modules`, `dist`, `.env` and `coverage`.
-- [ ] **Step 2:** Install `zod @nestjs/config nestjs-pino pino-http @nestjs/terminus`, dev `pino-pretty`.
-- [ ] **Step 3: Write the failing test** `src/config/env.schema.spec.ts`:
+- [x] **Step 1:** Scaffold with `npx @nestjs/cli@12 new <scratch dir> --package-manager npm --skip-git --strict --skip-install` and copy its config into the repo (the repo already has files). Remove the sample controller/service/spec, the generated `AGENTS.md`/`CLAUDE.md`, and the hosted telemetry (`@nestjs/observe`) and deploy (`@nestjs/mau`) packages it wires in. Add `"engines": { "node": ">=22" }`. Merge `.gitignore`: keep the existing `*.pdf` line and add `node_modules`, `dist`, `.env` and `coverage`.
+- [x] **Step 2:** Install `zod @nestjs/config nestjs-pino pino-http @nestjs/terminus`, dev `pino-pretty`.
+- [x] **Step 3: Write the failing test** `src/config/env.schema.spec.ts`:
 
 ```ts
 it('applies defaults', () => {
@@ -133,12 +133,12 @@ it('lists every invalid key', () => {
 });
 ```
 
-- [ ] **Step 4:** Run `npm test -- env.schema` → FAIL (module not found).
-- [ ] **Step 5:** Implement `src/config/env.schema.ts`.
-- [ ] **Step 6:** Run `npm test -- env.schema` → PASS.
-- [ ] **Step 7:** Wire `ConfigModule.forRoot({ isGlobal: true, validate: validateEnv })` and `LoggerModule.forRootAsync` (nestjs-pino: level from config; `genReqId` uses the `x-request-id` header or `randomUUID()` and echoes it in the response header; `pino-pretty` transport only when `NODE_ENV !== 'production'`; redact `req.headers.authorization`). In `main.ts`: `bufferLogs: true`, `app.useLogger(app.get(Logger))`, `enableShutdownHooks()`, JSON body limit `1mb`. Add `GET /health` with `HealthCheckService` (database check is added in Task 2).
-- [ ] **Step 8:** `AI_WORKFLOW.md` already exists at the repo root. Don't recreate it; add dated bullets under its `## Notes` as tasks go.
-- [ ] **Step 9:** Verify `npm run build && npm run lint && npm test` all pass; `DATABASE_URL=postgres://x npm run start` logs JSON-capable output and `curl localhost:3000/health` returns `200`.
+- [x] **Step 4:** Run `npm test -- env.schema` → FAIL (module not found).
+- [x] **Step 5:** Implement `src/config/env.schema.ts`.
+- [x] **Step 6:** Run `npm test -- env.schema` → PASS.
+- [x] **Step 7:** Wire `ConfigModule.forRoot({ isGlobal: true, validate: validateEnv })` and `LoggerModule.forRootAsync` (nestjs-pino: level from config; `genReqId` uses the `x-request-id` header or `randomUUID()` and echoes it in the response header; `pino-pretty` transport only when `NODE_ENV !== 'production'`; redact `req.headers.authorization`). In `main.ts`: `bufferLogs: true`, `app.useLogger(app.get(Logger))`, `enableShutdownHooks()`, JSON body limit `1mb`. Add `GET /health` with `HealthCheckService` (database check is added in Task 2).
+- [x] **Step 8:** `AI_WORKFLOW.md` already exists at the repo root. Don't recreate it; add dated bullets under its `## Notes` as tasks go.
+- [x] **Step 9:** Verify `npm run build && npm run lint && npm test` all pass; `DATABASE_URL=postgres://x npm run start` logs JSON-capable output and `curl localhost:3000/health` returns `200`.
 - [ ] **Step 10:** Ask, then commit: `[Feat] Scaffold NestJS service with config, logging and health check`.
 
 ### Task 2: Database schema, migrations, test database
@@ -146,14 +146,14 @@ it('lists every invalid key', () => {
 **Files:**
 - Create: `docker-compose.yml` (postgres service only for now), `drizzle.config.ts`, `src/database/schema.ts`, `src/database/database.module.ts`, `src/database/migrate.ts`, `drizzle/*` (generated)
 - Create: `test/support/global-setup.ts`, `test/support/global-teardown.ts`, `test/support/db.ts`
-- Modify: `src/health/health.controller.ts` (add DB ping), `test/jest-e2e.config.ts`
+- Modify: `src/health/health.controller.ts` (add DB ping), `vitest.config.e2e.ts`
 - Test: `test/schema.e2e-spec.ts`
 
 **Interfaces:**
 - Produces tables per spec §6.2: `users`, `exercises`, `muscleGroups`, `exerciseMuscleGroups`, `workoutEntries`, `workoutSets`, `idempotencyKeys` (Drizzle exports). `exercises` has no muscle group column and has `inCatalog` (`boolean NOT NULL DEFAULT false`). Every time column is `timestamp({ withTimezone: true, mode: 'date' })`; `users.timezone` defaults to `'Asia/Ho_Chi_Minh'`; `workout_entries.user_id` references `users.id`. `weight`, `weightKg`, `volumeKg`, `e1rmKg` are `numeric({ mode: 'number' })`; `volumeKg` and `e1rmKg` are `.generatedAlwaysAs(sql\`…\`)` exactly as in the spec. The pg_trgm extension and the GIN trigram index on `exercises.normalized_name` go in a hand-written migration step if drizzle-kit can't express them. So does the PR index's `INCLUDE (weight_kg, volume_kg, e1rm_kg, reps, weight, unit, id)` clause.
 - Produces: `DRIZZLE` injection token; `type Db = NodePgDatabase<typeof schema>`; `type Tx` (the transaction type of `Db`).
 - Produces: `runMigrations(databaseUrl: string): Promise<void>` in `src/database/migrate.ts`. It opens one `pg.Client`, takes `pg_advisory_lock(<fixed migrations key>)`, runs the Drizzle migrator on that client, then unlocks and closes, so instances starting together migrate one at a time. Also runnable as `node dist/database/migrate.js`.
-- Produces (test support): Jest `globalSetup` starts one `PostgreSqlContainer('postgres:17-alpine')`, runs `runMigrations`, writes the URL to `process.env.DATABASE_URL`; `resetDb(db: Db): Promise<void>` runs `TRUNCATE idempotency_keys, workout_sets, workout_entries, exercise_muscle_groups, muscle_groups, exercises, users RESTART IDENTITY CASCADE` (e2e suites with a running app call `catalog.sync()` afterwards to restore the catalog); `insertUser(db, id, timezone?)` creates a test user.
+- Produces (test support): Vitest `globalSetup` starts one `PostgreSqlContainer('postgres:17-alpine')`, runs `runMigrations`, and hands the URL to test files with `provide('databaseUrl', …)` (read with `inject`); `resetDb(db: Db): Promise<void>` runs `TRUNCATE idempotency_keys, workout_sets, workout_entries, exercise_muscle_groups, muscle_groups, exercises, users RESTART IDENTITY CASCADE` (e2e suites with a running app call `catalog.sync()` afterwards to restore the catalog); `insertUser(db, id, timezone?)` creates a test user.
 
 - [ ] **Step 1:** Install `drizzle-orm pg`, dev `drizzle-kit @types/pg @testcontainers/postgresql supertest @types/supertest`.
 - [ ] **Step 2: Write the failing test** `test/schema.e2e-spec.ts`:
@@ -545,7 +545,7 @@ it('saves nothing when any entry is invalid', async () => {
   expect(await count(workoutEntries)).toBe(0);
 });
 it('rolls back when the database fails mid-request', async () => {
-  jest.spyOn(repo, 'insertSets').mockRejectedValueOnce(new Error('db down'));
+  vi.spyOn(repo, 'insertSets').mockRejectedValueOnce(new Error('db down'));
   await post('u1', { entries: [validEntry] }).expect(500);
   expect(await count(workoutEntries)).toBe(0);
 });

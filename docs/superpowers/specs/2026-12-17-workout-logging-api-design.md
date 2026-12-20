@@ -1,6 +1,6 @@
 # Workout Logging API — Design
 
-Status: approved · 2026-12-17 · revised 2026-12-20 (users and timezone-aware times, see docs/engineering/0001 and 0002; muscle group tables, see 0003; idempotent logging, see 0004; review fixes: response envelope, covering PR index, cursors bound to filters, curated exercise list)
+Status: approved · 2026-12-17 · revised 2026-12-20 (users and timezone-aware times, see docs/engineering/0001 and 0002; muscle group tables, see 0003; idempotent logging, see 0004; review fixes: response envelope, covering PR index, cursors bound to filters, curated exercise list; Vitest and oxlint, the NestJS 12 defaults)
 
 ## 1. Intent
 
@@ -372,7 +372,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 4. **Default comparison is this month to date vs all of last month**, not the same number of days.
 5. **Epley is applied to 1-rep sets too**, so their estimated 1RM is 3.3% above the weight lifted; the README documents this.
 6. **Validation limits:** reps 1–1000, weight 0–1000 kg-equivalent, 1–50 sets, 1–100 entries, `performedAt` from 2000-01-01 to 5 minutes in the future.
-7. **Jest** (the NestJS default) for tests, with Testcontainers for Postgres.
+7. **Vitest** (the NestJS 12 default) for tests, with Testcontainers for Postgres, and **oxlint** for linting. NestJS 12 packages are ESM only, so the project is ESM; Jest would need experimental VM modules or a transform layer to load them.
 8. **Shared exercise rows, curated list.** Exercises are global rows, but `GET /exercises` lists only those from the config file (`in_catalog`); exercises a client typed in stay out of the shared list.
 9. **Users have no delete endpoint**, matching entries, which can't be deleted either.
 10. **Cursors are bound to their filters** by a hash, so a cursor reused with different filters is a `400`, not a silently wrong page.

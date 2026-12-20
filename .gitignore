@@ -1,1 +1,6 @@
 *.pdf
+node_modules
+dist
+.env
+coverage
+*.tsbuildinfo
