@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { inject } from 'vitest';
+import { pgErrorCode as codeOf } from '../../src/database/pg-errors.js';
 import * as schema from '../../src/database/schema.js';
 import type { Db } from '../../src/database/database.module.js';
 
@@ -37,15 +38,14 @@ export const PG = {
   checkViolation: '23514',
 } as const;
 
-/** The SQLSTATE of a failed query; Drizzle wraps the driver error in `cause`. */
+/** The SQLSTATE of a query expected to fail. */
 export async function pgErrorCode(
   promise: PromiseLike<unknown>,
 ): Promise<string | undefined> {
   try {
     await promise;
   } catch (error) {
-    const cause = error instanceof Error && error.cause ? error.cause : error;
-    return (cause as { code?: string }).code;
+    return codeOf(error);
   }
   throw new Error('Expected the query to fail');
 }

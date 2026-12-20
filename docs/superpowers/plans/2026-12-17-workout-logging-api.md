@@ -418,18 +418,18 @@ it('keeps one consistent catalog when two instances sync at once', async () => {
 ### Task 8: Users API
 
 **Files:**
-- Create: `src/users/users.schemas.ts`, `src/users/users.repository.ts`, `src/users/users.service.ts`, `src/users/users.controller.ts`, `src/users/users.module.ts`
+- Create: `src/users/users.schemas.ts`, `src/users/users.repository.ts`, `src/users/users.service.ts`, `src/users/users.controller.ts`, `src/users/users.module.ts`, `src/database/pg-errors.ts` (`pgErrorCode`, unwrapping Drizzle's `cause`)
 - Test: `src/users/users.schemas.spec.ts`, `test/users.e2e-spec.ts`
 
 **Interfaces:**
 - Consumes: `isValidTimeZone`, `ZodValidationPipe`, `NotFoundError`, `ConflictError`, `Db`.
-- Produces: `userIdParamSchema` (`/^[A-Za-z0-9_-]{1,64}$/`), reused by every `/users/:userId/...` route; `createUserSchema` → `{ id: string; name?: string (trimmed 1–100); timezone?: string (valid IANA) }`; `updateUserSchema` → `{ name?: string; timezone?: string }` with at least one key (refinement, path `''`). Both `.strict()`. Invalid timezone message: `Timezone must be a valid IANA name, e.g. Asia/Ho_Chi_Minh`.
+- Produces: `userIdParamsSchema`, `z.strictObject({ userId })` with `/^[A-Za-z0-9_-]{1,64}$/` (an object, so a bad id is reported at path `userId`), reused by every `/users/:userId/...` route; `createUserSchema` → `{ id: string; name?: string (trimmed 1–100); timezone?: string (valid IANA) }`; `updateUserSchema` → `{ name?: string; timezone?: string }` with at least one key (refinement, path `''`). Both `.strict()`. Invalid timezone message: `Timezone must be a valid IANA name, e.g. Asia/Ho_Chi_Minh`.
 - Produces: `type UserRow = { id: string; name: string | null; timezone: string; createdAt: Date; updatedAt: Date }`; `type UserView = { id: string; name: string | null; timezone: string; createdAt: string; updatedAt: string }`.
 - Produces: `UsersService` (exported by `UsersModule`) with `create(body): Promise<UserView>` (insert; Postgres unique violation `23505` → `ConflictError('User already exists')`), `get(id): Promise<UserView>`, `update(id, body): Promise<UserView>` (sets `updated_at = now()`), and `requireUser(id: string): Promise<UserRow>` (throws `NotFoundError('User not found')`), used by workouts and PRs.
 - Produces: `POST /users` → `201 { data: UserView }`; `GET /users/:userId` → `200 { data: UserView }`; `PATCH /users/:userId` → `200 { data: UserView }`.
 
-- [ ] **Step 1: Write failing schema tests:** missing `id` → path `id`; `id: 'bad id!'` → path `id`; `timezone: 'Mars/Base'` → path `timezone` with the message above; `name: '   '` → path `name`; empty update body → error; extra key → `unrecognized_keys`.
-- [ ] **Step 2: Write failing integration tests** `test/users.e2e-spec.ts`:
+- [x] **Step 1: Write failing schema tests:** missing `id` → path `id`; `id: 'bad id!'` → path `id`; `timezone: 'Mars/Base'` → path `timezone` with the message above; `name: '   '` → path `name`; empty update body → error; extra key → `unrecognized_keys`.
+- [x] **Step 2: Write failing integration tests** `test/users.e2e-spec.ts`:
 
 ```ts
 it('creates a user with the default timezone', async () => {
@@ -457,9 +457,9 @@ it('returns 404 for an unknown user', async () => {
 });
 ```
 
-- [ ] **Step 3:** Run `npm test -- users.schemas && npm run test:e2e -- users` → FAIL.
-- [ ] **Step 4:** Implement.
-- [ ] **Step 5:** Run → PASS.
+- [x] **Step 3:** Run `npm test -- users.schemas && npm run test:e2e -- users` → FAIL.
+- [x] **Step 4:** Implement.
+- [x] **Step 5:** Run → PASS.
 - [ ] **Step 6:** Ask, then commit: `[Feat] Add users API with timezone`.
 
 ### Task 9: Request schemas for workouts
@@ -658,7 +658,7 @@ it('never returns another user\'s entries', ...);
 - Test: `src/personal-records/personal-records.schemas.spec.ts`, `src/personal-records/personal-records.service.spec.ts`, `test/personal-records.e2e-spec.ts`
 
 **Interfaces:**
-- Consumes: `UsersService.requireUser`, `resolvePeriods`, `CLOCK`, `localDate`, `ExerciseCatalogService.findByName`, `UnitConverter`, `userIdParamSchema`.
+- Consumes: `UsersService.requireUser`, `resolvePeriods`, `CLOCK`, `localDate`, `ExerciseCatalogService.findByName`, `UnitConverter`, `userIdParamsSchema`.
 - Produces: `prQuerySchema` → `{ exercise: string (required, 1–100); unit: Unit (default BASE_UNIT); from?, to?, compareFrom?, compareTo? }`. Refinements: `from`/`to` both or neither (path `to`, or `from`); `compareFrom`/`compareTo` both or neither; compare dates only with `from`/`to`; each range ordered.
 - Produces type: `type PrQuery = z.infer<typeof prQuerySchema>`.
 - Produces: `type Metric = 'maxWeight' | 'maxVolume' | 'bestEstimated1RM'` mapped to columns `weight_kg`, `volume_kg`, `e1rm_kg`.
