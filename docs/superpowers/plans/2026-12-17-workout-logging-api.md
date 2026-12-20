@@ -613,9 +613,11 @@ ORDER BY e.performed_at DESC, e.id DESC
 LIMIT $limit + 1
 ```
 
+  The cursor predicate binds its values as `$cursorAt::timestamptz` and `$cursorId::bigint`; `EXPLAIN` on 60k entries shows the row comparison and both day bounds as index conditions on `workout_entries_user_history_idx`. Exercises for the page are loaded with `ExerciseCatalogService.findByIds`.
+
   `$tz` is `user.timezone` from `requireUser`. Build the optional predicates conditionally in Drizzle rather than with `IS NULL` guards, so the planner picks the right index. If `findIds` returns `[]`, return the empty result without querying entries. Then load sets for the page with `entry_id = ANY(...) ORDER BY entry_id, set_number`, plus exercises by id. Cursors are encoded and decoded with `cursorFilterKey({ exercise, muscleGroup, from, to })` of the request.
 
-- [ ] **Step 1: Write the failing integration tests:**
+- [x] **Step 1: Write the failing integration tests:**
 
 ```ts
 it('returns newest first with sets, in the requested unit', ...);    // unit=lb on a kg set → converted, 2 dp
@@ -648,9 +650,9 @@ it('rejects a tampered cursor', async () => {
 it('never returns another user\'s entries', ...);
 ```
 
-- [ ] **Step 2:** Run `npm run test:e2e -- workout-history` → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run → PASS.
+- [x] **Step 2:** Run `npm run test:e2e -- workout-history` → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Ask, then commit: `[Feat] Add workout history with filters and cursor pagination`.
 
 ### Task 12: Personal records (GET)

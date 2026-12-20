@@ -1,12 +1,15 @@
-import { Injectable } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
-import type { Tx } from '../database/database.module.js';
+import { Inject, Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import type { CursorPosition } from '../common/cursor.js';
+import type { IsoDate } from '../common/dates.js';
+import { DRIZZLE, type Db, type Tx } from '../database/database.module.js';
 import {
   idempotencyKeys,
   workoutEntries,
   workoutSets,
 } from '../database/schema.js';
-import type { WorkoutEntryView } from './workout-views.js';
+import type { Unit } from '../units/units.registry.js';
+import type { StoredSet, WorkoutEntryView } from './workout-views.js';
 
 export type NewEntry = typeof workoutEntries.$inferInsert;
 export type NewSet = typeof workoutSets.$inferInsert;
@@ -16,8 +19,76 @@ export type StoredIdempotencyKey = {
   response: { data: WorkoutEntryView[] } | null;
 };
 
+export type HistoryPageQuery = {
+  userId: string;
+  timeZone: string;
+  exerciseIds: number[] | null;
+  from?: IsoDate;
+  to?: IsoDate;
+  after: CursorPosition | null;
+  limit: number;
+};
+
+export type EntryRow = { id: number; exerciseId: number; performedAt: Date };
+
 @Injectable()
 export class WorkoutsRepository {
+  constructor(@Inject(DRIZZLE) private readonly db: Db) {}
+
+  /**
+   * One keyset page of a user's history, newest first. Local days become constant UTC bounds in the
+   * user's timezone, and only the predicates in use are added, so the planner can walk the
+   * (user_id[, exercise_id], performed_at DESC, id DESC) indexes.
+   */
+  async historyPage(q: HistoryPageQuery): Promise<EntryRow[]> {
+    const e = workoutEntries;
+    const conditions: (SQL | undefined)[] = [
+      eq(e.userId, q.userId),
+      q.exerciseIds ? inArray(e.exerciseId, q.exerciseIds) : undefined,
+      q.from
+        ? sql`${e.performedAt} >= (${q.from}::timestamp AT TIME ZONE ${q.timeZone})`
+        : undefined,
+      q.to
+        ? sql`${e.performedAt} < ((${q.to}::date + 1)::timestamp AT TIME ZONE ${q.timeZone})`
+        : undefined,
+      q.after
+        ? sql`(${e.performedAt}, ${e.id}) < (${q.after.performedAt.toISOString()}::timestamptz, ${q.after.id}::bigint)`
+        : undefined,
+    ];
+    return this.db
+      .select({
+        id: e.id,
+        exerciseId: e.exerciseId,
+        performedAt: e.performedAt,
+      })
+      .from(e)
+      .where(and(...conditions))
+      .orderBy(desc(e.performedAt), desc(e.id))
+      .limit(q.limit);
+  }
+
+  /** The sets of the given entries, grouped by entry in set order. */
+  async setsForEntries(entryIds: number[]): Promise<Map<number, StoredSet[]>> {
+    const bySet = new Map<number, StoredSet[]>(entryIds.map((id) => [id, []]));
+    if (entryIds.length === 0) return bySet;
+    const rows = await this.db
+      .select({
+        entryId: workoutSets.entryId,
+        setNumber: workoutSets.setNumber,
+        reps: workoutSets.reps,
+        weight: workoutSets.weight,
+        unit: workoutSets.unit,
+        weightKg: workoutSets.weightKg,
+      })
+      .from(workoutSets)
+      .where(inArray(workoutSets.entryId, entryIds))
+      .orderBy(asc(workoutSets.entryId), asc(workoutSets.setNumber));
+    for (const { entryId, ...set } of rows) {
+      // Stored units were validated against the registry when logged.
+      bySet.get(entryId)!.push({ ...set, unit: set.unit as Unit });
+    }
+    return bySet;
+  }
   /**
    * Claims an idempotency key as the first write of the logging transaction. Returns false when the
    * key exists; a concurrent request holding it makes this wait until that transaction ends.

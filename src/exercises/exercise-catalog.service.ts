@@ -102,6 +102,12 @@ export class ExerciseCatalogService implements OnModuleInit {
     return row ?? null;
   }
 
+  /** Exercises by id, with their muscle groups, keyed by id. */
+  async findByIds(ids: number[]): Promise<Map<number, ExerciseRow>> {
+    const rows = await this.repository.findByIds([...new Set(ids)]);
+    return new Map(rows.map((row) => [row.id, row]));
+  }
+
   /**
    * Exercise ids matching a name search and/or muscle group, or null when neither is given (no
    * restriction). The search is normalized like names and also matches aliases.

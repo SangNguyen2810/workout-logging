@@ -1,17 +1,21 @@
 import {
   Body,
   Controller,
+  Get,
   Headers,
   Inject,
   Param,
   Post,
+  Query,
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { CLOCK, type Clock } from '../common/clock.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { userIdParamsSchema } from '../users/users.schemas.js';
+import { ExerciseCatalogService } from '../exercises/exercise-catalog.service.js';
 import {
+  buildHistoryQuerySchema,
   buildLogWorkoutsSchema,
   idempotencyKeySchema,
 } from './workouts.schemas.js';
@@ -22,10 +26,31 @@ const headersPipe = new ZodValidationPipe(idempotencyKeySchema);
 
 @Controller('users/:userId/workouts')
 export class WorkoutsController {
+  private readonly historyQuery: ZodValidationPipe<
+    ReturnType<typeof buildHistoryQuerySchema>
+  >;
+
   constructor(
     private readonly workouts: WorkoutsService,
+    catalog: ExerciseCatalogService,
     @Inject(CLOCK) private readonly clock: Clock,
-  ) {}
+  ) {
+    // Reads the codes per request, so it never validates against a list from before the catalog synced.
+    this.historyQuery = new ZodValidationPipe(
+      buildHistoryQuerySchema(() => catalog.muscleGroupCodes()),
+    );
+  }
+
+  @Get()
+  async history(
+    @Param(userIdPipe) params: { userId: string },
+    @Query() query: unknown,
+  ) {
+    return this.workouts.history(
+      params.userId,
+      this.historyQuery.transform(query, { type: 'query' }),
+    );
+  }
 
   @Post()
   async log(

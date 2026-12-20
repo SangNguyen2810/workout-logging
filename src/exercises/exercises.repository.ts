@@ -130,6 +130,11 @@ export class ExercisesRepository {
     );
   }
 
+  async findByIds(ids: number[]): Promise<ExerciseRow[]> {
+    if (ids.length === 0) return [];
+    return this.selectWithGroups(this.db, inArray(exercises.id, ids));
+  }
+
   /** Catalog exercises only, ordered by name, optionally restricted to ids. */
   async listCatalog(ids: number[] | null): Promise<ExerciseRow[]> {
     if (ids?.length === 0) return [];
