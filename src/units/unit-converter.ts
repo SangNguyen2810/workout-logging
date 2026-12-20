@@ -8,16 +8,24 @@ export function round2(n: number): number {
   return rounded + 0;
 }
 
+export function toKg(weight: number, unit: Unit): number {
+  return weight * UNITS[unit].toKg;
+}
+
+export function fromKg(weightKg: number, unit: Unit): number {
+  return weightKg / UNITS[unit].toKg;
+}
+
 export type StoredWeight = { weight: number; unit: Unit; weightKg: number };
 
 @Injectable()
 export class UnitConverter {
   toKg(weight: number, unit: Unit): number {
-    return weight * UNITS[unit].toKg;
+    return toKg(weight, unit);
   }
 
   fromKg(weightKg: number, unit: Unit): number {
-    return weightKg / UNITS[unit].toKg;
+    return fromKg(weightKg, unit);
   }
 
   /**

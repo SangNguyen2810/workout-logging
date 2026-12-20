@@ -472,10 +472,11 @@ it('returns 404 for an unknown user', async () => {
 - Consumes: `UNIT_CODES`, `isValidIsoDate`, `parseUtcInstant`, `buildMuscleGroupFilter`, `Clock` (the future check takes `now` as a parameter).
 - Produces: `buildLogWorkoutsSchema(now: Date)` → `{ entries: Array<{ performedAt: Date; exerciseName: string; sets: Array<{ reps: number; weight: number; unit: Unit }> }> }` with limits from spec §6.5: entries 1–100, `exerciseName` trimmed 1–100 characters, sets 1–50, reps integer 1–1000, weight finite ≥ 0, weight converted to kg ≤ 1000, `performedAt` accepted by `parseUtcInstant` (message `performedAt must be a UTC timestamp like 2026-12-16T23:00:00Z`) ≥ `2000-01-01T00:00:00Z` (message `performedAt must be on or after 2000-01-01`) and ≤ `now + 5 minutes` (message `performedAt cannot be in the future`); `buildHistoryQuerySchema(getMuscleGroupCodes: () => readonly string[])` → `{ exercise?: string (1–100); muscleGroup?: string (a known code); from?: IsoDate; to?: IsoDate; unit?: Unit; limit: number (1–100, default 20, coerced); cursor?: string }`, with a refinement that `from ≤ to` when both are present (path `to`). Unknown keys are rejected (`.strict()`).
 - The unsupported unit message lists the valid units from the registry: `Unit must be one of: kg, lb`.
-- Produces: `idempotencyKeySchema`, an optional header value matching `/^[\x21-\x7E]{1,255}$/` (path `idempotency-key`).
+- Produces: `idempotencyKeySchema`, `z.object({ 'idempotency-key': … })` over the request headers (other headers ignored), the value optional and matching `/^[\x21-\x7E]{1,255}$/`, so errors have path `idempotency-key`.
+- Produces: pure `toKg`/`fromKg` exported from `src/units/unit-converter.ts` (the class delegates to them), so the schema checks the kg-equivalent limit without naming unit factors.
 - Produces types: `type LogWorkoutsBody = z.infer<ReturnType<typeof buildLogWorkoutsSchema>>`, `type HistoryQuery = z.infer<ReturnType<typeof buildHistoryQuerySchema>>`.
 
-- [ ] **Step 1: Write the failing tests** as a table, each asserting the error `path` (use `ZodValidationPipe` to get formatted paths):
+- [x] **Step 1: Write the failing tests** as a table, each asserting the error `path` (use `ZodValidationPipe` to get formatted paths):
 
 | Input | Expected path / code |
 |---|---|
@@ -499,9 +500,9 @@ it('returns 404 for an unknown user', async () => {
 | `Idempotency-Key` empty, 256 characters, or containing a space | `idempotency-key` |
 
   Plus one valid body with mixed units parsing successfully, `performedAt` = now + 4 minutes accepted, and `limit` defaulting to 20.
-- [ ] **Step 2:** Run `npm test -- workouts.schemas` → FAIL.
-- [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run → PASS.
+- [x] **Step 2:** Run `npm test -- workouts.schemas` → FAIL.
+- [x] **Step 3:** Implement.
+- [x] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Ask, then commit: `[Feat] Add validation schemas for workout logging and history`.
 
 ### Task 10: Log workouts (POST)
