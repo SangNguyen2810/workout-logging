@@ -299,16 +299,17 @@ expect(new SystemClock().today('Asia/Ho_Chi_Minh')).toBe('2026-12-18');
 
 **Files:**
 - Create: `src/common/errors.ts`, `src/common/zod-validation.pipe.ts`, `src/common/all-exceptions.filter.ts`, `src/common/cursor.ts`
-- Modify: `src/main.ts` (register the filter globally)
+- Create: `src/common/request-id.ts` (request id middleware, registered in `main.ts` before the body parser and reused by the logger's `genReqId`)
+- Modify: `src/app.module.ts` (register the filter with `APP_FILTER`, so it gets the transient-scoped `PinoLogger` injected and test apps get it too)
 - Test: `src/common/zod-validation.pipe.spec.ts`, `src/common/all-exceptions.filter.spec.ts`, `src/common/cursor.spec.ts`
 
 **Interfaces:**
 - Produces: `class AppError extends Error { constructor(statusCode: number, code: string, message: string, details?: ErrorDetail[]) }`; `type ErrorDetail = { path: string; code: string; message: string }`; `class ValidationError extends AppError` (400, `VALIDATION_ERROR`, message `Request validation failed`); `class NotFoundError extends AppError` (404, `NOT_FOUND`, e.g. `User not found`); `class ConflictError extends AppError` (409, `CONFLICT`).
 - Produces: `class ZodValidationPipe implements PipeTransform` constructed with a `ZodType`; returns parsed data; on failure throws `ValidationError` with one detail per Zod issue. `path` is formatted like `entries[2].sets[0].weight` (numeric segments as `[n]`).
-- Produces: `AllExceptionsFilter` mapping: `AppError` → its own fields; Nest `HttpException` 404 → `NOT_FOUND`; Express body parser `entity.parse.failed` → 400 `VALIDATION_ERROR` "Malformed JSON body"; `entity.too.large` → 413 `PAYLOAD_TOO_LARGE`; anything else → 500 `INTERNAL_ERROR` "Internal server error" (logs the error with stack at `error`). `requestId` comes from `req.id`. For `ValidationError` it logs one `warn` line: `{ event: 'validation_failed', userId: req.params.userId ?? null, method, route: req.route?.path ?? req.path, issues: details.map(({ path, code }) => ({ path, code })) }`. The body is never logged.
+- Produces: `AllExceptionsFilter` mapping: `AppError` → its own fields; Nest `HttpException` 404 → `NOT_FOUND`; Express body parser `entity.parse.failed` → 400 `VALIDATION_ERROR` "Malformed JSON body"; `entity.too.large` → 413 `PAYLOAD_TOO_LARGE` (Nest's Express adapter wraps these in an `HttpException` with the parser error as `cause`, so the filter checks `cause.type` too); anything else → 500 `INTERNAL_ERROR` "Internal server error" (logs the error with stack at `error`). `requestId` comes from `req.id`. For every `VALIDATION_ERROR` (including malformed JSON) it logs one `warn` line: `{ event: 'validation_failed', requestId, userId: req.params.userId ?? null, method, route: req.route?.path ?? req.path, issues: details.map(({ path, code }) => ({ path, code })) }`. The body is never logged.
 - Produces: `cursorFilterKey(f: { exercise?: string; muscleGroup?: string; from?: IsoDate; to?: IsoDate }): string` (the first 16 hex characters of SHA-256 over the filters as JSON with sorted keys, absent filters omitted); `encodeCursor(c: { performedAt: Date; id: number }, filterKey: string): string` (base64url JSON, instant as ISO `Z` string, key as `f`) and `decodeCursor(s: string, filterKey: string): { performedAt: Date; id: number }`, which throws `ValidationError` with path `cursor` for anything malformed (bad base64, bad JSON, an instant `parseUtcInstant` rejects, non-positive or non-integer id) and, with message `cursor does not match the current filters`, when `f` differs from `filterKey`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```ts
 // pipe
@@ -331,9 +332,9 @@ for (const bad of ['', 'not-base64!', encodeB64('{}'), encodeB64('{"performedAt"
   expect(() => decodeCursor(bad, key)).toThrow(ValidationError);
 ```
 
-- [ ] **Step 2:** Run `npm test -- zod-validation all-exceptions cursor` → FAIL.
-- [ ] **Step 3:** Implement the four files; register `AllExceptionsFilter` globally (it gets the pino `Logger` injected).
-- [ ] **Step 4:** Run → PASS.
+- [x] **Step 2:** Run `npm test -- zod-validation all-exceptions cursor` → FAIL.
+- [x] **Step 3:** Implement the four files; register `AllExceptionsFilter` with `APP_FILTER` (it gets `PinoLogger` injected).
+- [x] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Ask, then commit: `[Feat] Add structured errors, Zod validation pipe and cursor codec`.
 
 ## Phase 3 — Features
