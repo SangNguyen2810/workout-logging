@@ -235,7 +235,7 @@ it('every registered unit round-trips', () => {
 - Produces: `volume(reps: number, weightKg: number): number`; `estimated1RM(reps: number, weightKg: number): number` (Epley, `weightKg * (1 + reps / 30)`, applied for every rep count). These mirror the DB's generated columns and are the reference in tests.
 - Produces: `normalizeExerciseName(name: string): string` (NFKC, trim, collapse internal whitespace to one space, lowercase).
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```ts
 expect(volume(10, 100)).toBe(1000);
@@ -247,9 +247,9 @@ expect(normalizeExerciseName('BENCH\tPRESS')).toBe('bench press');
 expect(normalizeExerciseName('Ｂench Press')).toBe('bench press'); // full-width B
 ```
 
-- [ ] **Step 2:** Run `npm test -- pr-math normalize-name` → FAIL.
-- [ ] **Step 3:** Implement both files.
-- [ ] **Step 4:** Run → PASS.
+- [x] **Step 2:** Run `npm test -- pr-math normalize-name` → FAIL.
+- [x] **Step 3:** Implement both files.
+- [x] **Step 4:** Run → PASS.
 - [ ] **Step 5:** Ask, then commit: `[Feat] Add PR formulas and exercise name normalization`.
 
 ### Task 5: Dates, timezones, clock and comparison periods
