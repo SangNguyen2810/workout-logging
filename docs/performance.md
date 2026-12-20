@@ -33,6 +33,54 @@ Page depth adds no cost: page 100 is as fast as page 1, because the cursor is an
 
 The slowest case is the default PR comparison: nine `LIMIT 1` queries. The three all-time queries read every set of the exercise for this client (about 9,900 index entries) in about 2 ms each, as index-only scans. If all-time PRs ever need to be faster, they can be stored and updated on write (see the README's "What would change at scale").
 
+## Load test over HTTP
+
+The timings above leave out HTTP. The k6 load test in [`load-tests/`](../load-tests/workouts.js) drives the running service over HTTP with coaches and clients working at the same time, so its timings include routing, validation, JSON and the connection pool.
+
+```bash
+docker compose up -d
+npm run load:test                          # smoke: about 1 VU per scenario for 30 s, every check must pass
+npm run load:test -- -e PROFILE=load       # the run below
+npm run load:test -- -e PROFILE=stress     # ramps to 320 iterations/s to find the ceiling; reports only
+```
+
+The summary is also written to `load-tests/results/summary.json`. `BASE_URL`, `SCALE` (multiplies every rate), `CLIENTS` and `BENCH_USER` are read from the environment.
+
+### Traffic
+
+Three scenarios run at once, each at a fixed arrival rate, so a slower service shows up as higher latency instead of fewer requests:
+
+| Scenario | Share | One iteration |
+|---|---:|---|
+| Coaches browsing | 70% | History page 1 with one of: no filter, a name search, a muscle group or the last 30 days. Then 0–2 more pages by cursor, then a personal record, with or without a comparison period. |
+| Clients logging | 25% | `POST` of a session just finished: 1–3 exercises, 1–5 sets each, with an `Idempotency-Key`. |
+| Retries | 5% | The same `POST` twice: the second must be a byte-identical replay with `Idempotent-Replayed: true`. Then the same key with another body, which must be a `409`. |
+
+Before the run, the test creates 20 load-test clients across four timezones, each with 100 entries over the last 90 days. When `bench-user` exists, half of the coach reads go to it and the rest to the load-test clients.
+
+### Results
+
+- **Profile:** `load`, ramping to 40 iterations/s over 1 minute, holding for 3 minutes, then ramping down over 30 s. That is about 96 requests/s at the hold.
+- **Machine:** Apple M3 Pro (12 cores, 36 GB). The compose stack ran in Docker Desktop with 12 CPUs and 7.7 GB: the `app` container (`NODE_ENV=production`, Node 22.24) and PostgreSQL 17.12. k6 2.4 ran on the same machine.
+- **Data:** `bench-user` with 50,000 entries, plus the 20 load-test clients.
+
+| Threshold | Limit | Result |
+|---|---|---|
+| Checks passed | > 99% | 100% (73,711 of 73,711) |
+| Failed requests | < 1% | 0% (0 of 21,598) |
+| Reads, p95 | < 200 ms | 5.83 ms |
+| Writes, p95 | < 300 ms | 10.46 ms |
+
+| Route | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |
+|---|---:|---:|---:|---:|
+| `GET /users/:userId/workouts` | 3.08 | 5.32 | 8.39 | 30.12 |
+| `GET /users/:userId/personal-records` | 4.25 | 6.24 | 8.17 | 19.39 |
+| `POST /users/:userId/workouts` | 6.22 | 10.46 | 14.53 | 25.09 |
+
+No iterations were dropped, and at most 3 VUs were busy at once. Over HTTP, a history page takes about 3 ms at p50, against about 1.5 ms for the service call alone in the cases above. The mix of filters differs, so this is only a rough comparison. The difference is routing, validation, JSON and Docker networking. At this rate the service is far below its limit: p95 is about 30 times under the thresholds.
+
+This run doesn't find the ceiling. The `stress` profile does, by watching where p95 climbs or iterations start to drop. One likely first limit is the PostgreSQL pool, which uses the `pg` default of 10 connections because no size is configured. Numbers from a laptop running both k6 and the stack are a baseline for comparing changes, not a capacity figure for production.
+
 ## Plans
 
 The plans below are `EXPLAIN (ANALYZE, BUFFERS)` of the exact SQL the services sent, trimmed to the main query of each case. Costs and buffer lines are removed for readability; `npm run bench` prints them in full, along with the user, catalog and set queries.

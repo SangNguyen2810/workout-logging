@@ -462,6 +462,25 @@ DATABASE_URL=postgres://workouts:workouts@localhost:5432/workouts npm run seed -
 DATABASE_URL=postgres://workouts:workouts@localhost:5432/workouts npm run bench -- --user=bench-user
 ```
 
+### Load testing
+
+A [k6](https://k6.io) load test in [`load-tests/`](load-tests/workouts.js) drives the running service over HTTP. Three scenarios run at once: coaches browsing history and records (70%), clients logging sessions (25%), and clients retrying a log with the same `Idempotency-Key` (5%). Every response is checked: status, the `data` envelope, cursor pagination, byte-identical replays and the `409` on a reused key. The test creates its own load-test clients. If `bench-user` is seeded, it sends half the reads to that client.
+
+```bash
+docker compose up -d
+npm run load:test                          # smoke: about 1 VU per scenario for 30 s, every check must pass
+npm run load:test -- -e PROFILE=load       # 40 iterations/s for 3 minutes, with latency thresholds
+npm run load:test -- -e PROFILE=stress     # ramps to 320 iterations/s to find the ceiling; reports only
+```
+
+| Profile | Fails the run when |
+| --- | --- |
+| `smoke` | any check fails or any request fails |
+| `load` | checks < 99%, errors ≥ 1%, read p95 ≥ 200 ms or write p95 ≥ 300 ms |
+| `stress` | never; it reports latency, errors and dropped iterations |
+
+Under `load` against the compose stack, with `bench-user` seeded, every check passed and no request failed out of 21,598. Read p95 was 5.83 ms and write p95 was 10.46 ms. The setup, the traffic mix and per-route results are in [docs/performance.md](docs/performance.md#load-test-over-http). Running it needs `k6` installed locally (`brew install k6`). The summary is also written to `load-tests/results/summary.json`.
+
 ## Design decisions and trade-offs
 
 Larger decisions have their own records in [docs/engineering/](docs/engineering/README.md). The full design is in the [design spec](docs/superpowers/specs/2026-12-17-workout-logging-api-design.md).
@@ -494,6 +513,7 @@ npm test            # unit tests, no database
 npm run test:e2e    # integration tests against a real PostgreSQL 17 (Testcontainers, needs Docker)
 npm run lint        # oxlint, type-aware
 npm run build
+npm run load:test   # k6 smoke test against the running service (needs k6; see Load testing)
 ```
 
 - **Unit tests** cover the pure parts with fakes and a fixed `Clock`:

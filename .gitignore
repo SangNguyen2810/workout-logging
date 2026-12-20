@@ -5,3 +5,4 @@ dist
 coverage
 *.tsbuildinfo
 dist-scripts
+load-tests/results
