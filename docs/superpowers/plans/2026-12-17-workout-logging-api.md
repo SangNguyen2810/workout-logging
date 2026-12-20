@@ -738,16 +738,17 @@ it('supports custom ranges with an explicit comparison', ...);
 ### Task 14: Seed data and performance check at 50k entries
 
 **Files:**
-- Create: `scripts/seed.ts`, `scripts/bench.ts`
-- Modify: `package.json` (scripts `seed`, `bench`)
+- Create: `scripts/seed.ts`, `scripts/bench.ts`, `scripts/cli.ts` (arguments, app context, seeded random), `tsconfig.scripts.json`
+- Modify: `package.json` (scripts `build:scripts`, `seed`, `bench`; lint and format include `scripts/`), `.gitignore` (`dist-scripts`)
+- The scripts run the real Nest services through `NestFactory.createApplicationContext`. Nest's injection needs `emitDecoratorMetadata`, which esbuild-based runners (tsx) don't emit, so they are compiled with `tsc -p tsconfig.scripts.json` and run with `node`. The bench records the SQL the services send and runs `EXPLAIN (ANALYZE, BUFFERS)` on exactly those statements.
 
 **Interfaces:**
 - Consumes: `Db`, `ExerciseCatalogService` data (reads `config/exercises.json` directly), `normalizeExerciseName`.
 - Produces: `npm run seed -- --user=bench-user --entries=50000` upserts the user (timezone `Asia/Ho_Chi_Minh`), then inserts entries with `performed_at` at random times spread over 3 years across 15 exercises, 1–5 sets each, 80% kg / 20% lb, in batches of 1,000 inside transactions, then runs `VACUUM ANALYZE` on the workout tables so PR queries can use index-only scans; it is idempotent per user (deletes that user's workout rows first). `npm run bench` runs each query 50 times after 5 warm-ups and prints p50/p95 in ms, plus `EXPLAIN (ANALYZE, BUFFERS)` for each: history page 1, history page 100 (by following cursors), history with `exercise=bench` and with `muscleGroup=chest` (page 1 and page 100 each), history with a `from`/`to` day range, PR default comparison.
 
-- [ ] **Step 1:** Implement both scripts.
-- [ ] **Step 2:** Run against the compose database. Target: every p95 under 50 ms, and every plan uses an index (no `Seq Scan` on `workout_entries` or `workout_sets`), and the PR queries show `Index Only Scan`. If a target is missed, stop and report the plan before changing indexes.
-- [ ] **Step 3:** Save the output to `docs/performance.md` (timings table plus trimmed plans, with the machine noted).
+- [x] **Step 1:** Implement both scripts.
+- [x] **Step 2:** Run against the compose database. Target: every p95 under 50 ms, and every plan uses an index (no `Seq Scan` on `workout_entries` or `workout_sets`), and the PR queries show `Index Only Scan`. If a target is missed, stop and report the plan before changing indexes.
+- [x] **Step 3:** Save the output to `docs/performance.md` (timings table plus trimmed plans, with the machine noted).
 - [ ] **Step 4:** Ask, then commit: `[Test] Add 50k-entry seed and query benchmarks`.
 
 ### Task 15: README and AI_WORKFLOW
