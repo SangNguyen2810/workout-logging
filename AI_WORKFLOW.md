@@ -178,6 +178,7 @@ flowchart LR
 **5. Verify: evidence, not claims.**
 - Claude runs lint, build, unit and integration tests and reads the output before saying anything works.
 - Each task also ends with a check against the running service: curl against the built app or a clean `docker compose up`, because tests can share the plan's wrong assumptions.
+- Error handling is probed at every boundary with hostile input against the running app (wrong types, missing and repeated fields, NUL and invisible characters, odd charsets and encodings, a failing database), not only the cases the plan lists.
 - Numbers in docs (benchmarks, versions, query plans) are copied from tool output, never written from memory.
 - After bulk doc edits, Claude searches for leftover references to the old design.
 - Each acceptance criterion is marked met, with its evidence, or not met.

@@ -52,7 +52,7 @@ Why A: PRs are filtering plus "top 1 by X" over one user's sets for one exercise
 3. **Each user has a timezone.** `users.timezone` is an IANA name, `NOT NULL DEFAULT 'Asia/Ho_Chi_Minh'`. Day filters, "today" and "this month vs last month" all use the user's timezone. Users are created explicitly; requests for an unknown user return `404`.
 4. **Bulk logging is all-or-nothing:** one transaction; any invalid entry rejects the whole request with field-level errors.
 5. **Validation uses Zod** in our own `ZodValidationPipe` on NestJS 12.
-6. **Rejected requests are logged** as one structured `warn` line per request: event `validation_failed`, `userId`, method and route, and each issue's path and code. The raw body is not logged.
+6. **Requests rejected by validation (`400 VALIDATION_ERROR`) are logged** as one structured `warn` line per request: event `validation_failed`, `userId`, method and route, and each issue's path and code. The raw body is not logged. Other client errors (`404`, `409`, `413`, `415`) get only the access log line every request gets; unexpected failures (`500`) are also logged at `error` with the full error.
 7. **Muscle groups are a lookup table plus a join table**, both synced from `config/exercises.json`, so the database enforces which groups exist and groups still change by config alone. See [engineering doc 0003](../../engineering/0003-muscle-groups.md).
 8. **Workout logging is idempotent per request** through an optional `Idempotency-Key` header, stored per user with a hash of the body. See [engineering doc 0004](../../engineering/0004-idempotent-logging.md).
 9. **Every success response has one envelope:** the payload under `data`, with `message` beside it where the endpoint has one.
@@ -73,7 +73,7 @@ NestJS modules:
 - `personal-records`: PR queries and comparison.
 - `exercises`: the catalog, synced from a config file at startup.
 - `units`: the unit registry and conversion.
-- `common`: Zod pipe, global exception filter, logging, `Clock`.
+- `common`: Zod pipe, shared field schemas (`fields.ts`), every error code and message (`api-messages.ts`), global exception filter, logging, `Clock`.
 - `database`: Drizzle client and migrations.
 - `health`: `/health`, with a database check.
 
@@ -332,7 +332,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 ```
 - Error codes: `400 VALIDATION_ERROR` (including unsupported unit, unknown muscle group, invalid timezone, non-UTC, future or pre-2000 `performedAt`, invalid text, malformed JSON, a body that can't be decompressed, a bad cursor or one from different filters, an invalid `Idempotency-Key`), `404 NOT_FOUND` (unknown routes and unknown users), `409 CONFLICT` (creating a user whose id exists; an `Idempotency-Key` reused with a different body), `413 PAYLOAD_TOO_LARGE` (body over 1 MB), `415 UNSUPPORTED_MEDIA_TYPE` (a charset other than UTF-8, or a `Content-Encoding` other than gzip, deflate, br or identity), `500 INTERNAL_ERROR` (no stack trace leaked; full error logged).
 - Framework and body-parser errors are answered with fixed messages from `MESSAGES`; a library's own message (such as a zlib error) is never returned.
-- Validation failures are logged as described in §5.6.
+- Validation failures are logged as described in key decision 6 (§5).
 
 ### 6.7 Concurrency
 

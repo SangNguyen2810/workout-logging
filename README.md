@@ -35,9 +35,9 @@ flowchart LR
 | `personal-records` | Records per exercise and the period comparison. |
 | `exercises` | The exercise catalog and muscle groups, synced from `config/exercises.json`. `GET /exercises`, `GET /muscle-groups`. |
 | `units` | The unit registry (`kg`, `lb`) and conversion. Adding a unit is one line. |
-| `common` | Validation pipe, exception filter, request ids, cursors, date helpers, `Clock`. |
+| `common` | Validation pipe, shared field rules, every error code and message (`api-messages.ts`), exception filter, request ids, cursors, date helpers, `Clock`. |
 | `database` | Drizzle schema, connection pool, migrations. |
-| `health` | `GET /health` with a database check. |
+| `health` | `GET /health` with a database check: `200` when up, `503` when the database is unreachable. |
 
 Services depend on injected collaborators (repositories, `UnitConverter`, `ExerciseCatalogService`, `Clock`), so unit tests run with fakes and no database. Startup order in the container: run migrations (under an advisory lock), sync the catalog, then accept requests.
 
@@ -386,7 +386,7 @@ Each `details` message names the field and the rule it broke, for example `entri
 
 **Text fields.** `name`, `exerciseName` and the `exercise` and `search` filters are trimmed and must contain at least one visible character: whitespace or zero-width characters alone count as blank. Control characters (including NUL) and invalid Unicode are rejected with `<field> must not contain control characters or invalid Unicode`.
 
-Rejected requests are logged as one `warn` line (`validation_failed`) with the request id, route and each issue's path and code. Request bodies are never logged.
+Requests rejected with `400 VALIDATION_ERROR` are logged as one `warn` line (`validation_failed`) with the request id, route and each issue's path and code. Request bodies are never logged. Other client errors (`404`, `409`, `413`, `415`) get only the access log line every request gets. Unexpected failures (`500`) are also logged at `error` with the full error and the request id.
 
 ## Data model and indexing
 

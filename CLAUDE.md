@@ -30,4 +30,4 @@ These are decided. Build on them. Don't re-propose the alternatives unless asked
 - **AI workflow log.** When AI output is wrong or suboptimal, or a suggestion is rejected, add a dated bullet under `## Notes` in `AI_WORKFLOW.md`. Only real events.
 - **Commits.** Subject `[Type] Short summary` (e.g. `[Feat] Add unit registry`, `[Docs] ...`, `[Fix] ...`). No attribution trailers. Ask before every commit and push.
 - **Wording.** Repo text reads as a real production service: describe things in product terms (coaches, clients, history, PRs).
-- **Verification.** Run the relevant checks (lint, build, unit and e2e tests) and read the output before calling anything done.
+- **Verification.** Run the relevant checks (lint, build, unit and e2e tests) and read the output before calling anything done. For error handling, also probe every boundary with hostile input against the running app (wrong types, missing and repeated fields, NUL and invisible characters, odd charsets and encodings, a failing database), not only the cases the plan lists.
