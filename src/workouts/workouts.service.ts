@@ -4,6 +4,7 @@ import {
   decodeCursor,
   encodeCursor,
 } from '../common/cursor.js';
+import { MESSAGES } from '../common/api-messages.js';
 import { ConflictError } from '../common/errors.js';
 import { DRIZZLE, type Db } from '../database/database.module.js';
 import { ExerciseCatalogService } from '../exercises/exercise-catalog.service.js';
@@ -23,8 +24,6 @@ export type HistoryPage = {
   pagination: { limit: number; nextCursor: string | null; hasMore: boolean };
   message: string | null;
 };
-
-const NO_WORKOUTS = 'No workouts found for the given filters';
 
 @Injectable()
 export class WorkoutsService {
@@ -63,9 +62,7 @@ export class WorkoutsService {
             idempotencyKey,
           );
           if (!existing?.response || existing.requestHash !== hash) {
-            throw new ConflictError(
-              'Idempotency-Key was already used with a different request',
-            );
+            throw new ConflictError(MESSAGES.workouts.IDEMPOTENCY_KEY_REUSED);
           }
           return { data: existing.response.data, replayed: true };
         }
@@ -148,7 +145,7 @@ export class WorkoutsService {
     const empty: HistoryPage = {
       data: [],
       pagination: { limit: q.limit, nextCursor: null, hasMore: false },
-      message: NO_WORKOUTS,
+      message: MESSAGES.workouts.NONE_FOUND,
     };
 
     const exerciseIds = await this.catalog.findIds({

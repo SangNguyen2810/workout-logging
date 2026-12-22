@@ -331,6 +331,93 @@ describe('POST /users/:userId/workouts', () => {
     expect(res.body.details[0].path).toBe('userId');
   });
 
+  it('rejects a NUL in exerciseName with 400, not a database error', async () => {
+    const res = await post('u1', {
+      entries: [{ ...validEntry, exerciseName: 'Bench\u0000Press' }],
+    }).expect(400);
+    expect(res.body.details).toEqual([
+      {
+        path: 'entries[0].exerciseName',
+        code: 'custom',
+        message:
+          'exerciseName must not contain control characters or invalid Unicode',
+      },
+    ]);
+    expect(await countRows(workoutEntries)).toBe(0);
+  });
+
+  it('rejects an exercise name of invisible characters only', async () => {
+    const res = await post('u1', {
+      entries: [{ ...validEntry, exerciseName: '\u200B\u200B' }],
+    }).expect(400);
+    expect(res.body.details[0]).toMatchObject({
+      path: 'entries[0].exerciseName',
+      message: 'exerciseName must not be blank',
+    });
+  });
+
+  it('rejects a weight with more than 1 decimal', async () => {
+    const res = await post('u1', {
+      entries: [
+        { ...validEntry, sets: [{ reps: 5, weight: 101.25, unit: 'kg' }] },
+      ],
+    }).expect(400);
+    expect(res.body.details[0]).toMatchObject({
+      path: 'entries[0].sets[0].weight',
+      message: 'weight must have at most 1 decimal place',
+    });
+  });
+
+  it('rejects a JSON body that is not an object', async () => {
+    const res = await post('u1', []).expect(400);
+    expect(res.body.details).toEqual([
+      {
+        path: '',
+        code: 'invalid_type',
+        message: 'Request body must be a JSON object',
+      },
+    ]);
+  });
+
+  it('rejects a body in another charset with 415', async () => {
+    const res = await request(server(t.app))
+      .post('/users/u1/workouts')
+      .set('content-type', 'application/json; charset=latin1')
+      .send(JSON.stringify({ entries: [validEntry] }))
+      .expect(415);
+    expect(res.body).toMatchObject({
+      statusCode: 415,
+      error: 'UNSUPPORTED_MEDIA_TYPE',
+      message: 'Request body must be UTF-8 encoded',
+    });
+  });
+
+  it('rejects an unsupported Content-Encoding with 415', async () => {
+    const res = await request(server(t.app))
+      .post('/users/u1/workouts')
+      .set('content-type', 'application/json')
+      .set('content-encoding', 'compress')
+      .send(JSON.stringify({ entries: [validEntry] }))
+      .expect(415);
+    expect(res.body).toMatchObject({
+      error: 'UNSUPPORTED_MEDIA_TYPE',
+      message: 'Content-Encoding must be one of: gzip, deflate, br, identity',
+    });
+  });
+
+  it('rejects a gzip body that does not decompress, without the zlib message', async () => {
+    const res = await request(server(t.app))
+      .post('/users/u1/workouts')
+      .set('content-type', 'application/json')
+      .set('content-encoding', 'gzip')
+      .send('not gzip')
+      .expect(400);
+    expect(res.body).toMatchObject({
+      error: 'VALIDATION_ERROR',
+      message: 'Request body could not be read',
+    });
+  });
+
   it('rejects a body over 1 MB', async () => {
     const res = await post('u1', {
       entries: [],

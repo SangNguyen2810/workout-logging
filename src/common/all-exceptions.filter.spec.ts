@@ -152,6 +152,100 @@ describe('AllExceptionsFilter', () => {
     ).toMatchObject(expected);
   });
 
+  // body-parser raises http-errors: a numeric status, a boolean expose and usually a type.
+  const parserError = (message: string, status: number, type?: string) =>
+    Object.assign(new Error(message), { status, expose: true, type });
+
+  it.each([
+    [
+      'an unsupported charset',
+      parserError('unsupported charset "LATIN1"', 415, 'charset.unsupported'),
+      415,
+      'UNSUPPORTED_MEDIA_TYPE',
+      'Request body must be UTF-8 encoded',
+    ],
+    [
+      'an unsupported Content-Encoding',
+      parserError(
+        'unsupported content encoding "foo"',
+        415,
+        'encoding.unsupported',
+      ),
+      415,
+      'UNSUPPORTED_MEDIA_TYPE',
+      'Content-Encoding must be one of: gzip, deflate, br, identity',
+    ],
+    [
+      'an aborted request',
+      parserError('request aborted', 400, 'request.aborted'),
+      400,
+      'VALIDATION_ERROR',
+      'Request was aborted before the body was received',
+    ],
+    [
+      'a body shorter than Content-Length',
+      parserError(
+        'request size did not match content length',
+        400,
+        'request.size.invalid',
+      ),
+      400,
+      'VALIDATION_ERROR',
+      'Request body length does not match Content-Length',
+    ],
+    [
+      'a body that fails to decompress',
+      parserError('incorrect header check', 400),
+      400,
+      'VALIDATION_ERROR',
+      'Request body could not be read',
+    ],
+  ])(
+    'renders %s, raw or wrapped by Nest, without the parser message',
+    (_n, error, status, code, message) => {
+      const expected = {
+        statusCode: status,
+        error: code,
+        message,
+        details: [],
+      };
+      expect(run(error)).toMatchObject({ status, body: expected });
+      expect(
+        run(new HttpException(error.message, status, { cause: error })).body,
+      ).toMatchObject(expected);
+    },
+  );
+
+  it('never returns the message of a framework HttpException', () => {
+    expect(run(new BadRequestException('internal detail')).body).toMatchObject({
+      statusCode: 400,
+      error: 'VALIDATION_ERROR',
+      message: 'Bad request',
+    });
+    expect(
+      run(new HttpException('internal detail', HttpStatus.CONFLICT)).body,
+    ).toMatchObject({
+      statusCode: 409,
+      error: 'CONFLICT',
+      message: 'Conflict',
+    });
+  });
+
+  it('renders text Postgres cannot store as a validation error, not a 500', () => {
+    for (const code of ['22021', '22P05']) {
+      const dbError = new Error('Failed query', {
+        cause: Object.assign(new Error('invalid byte sequence'), { code }),
+      });
+      const { status, body, logger } = run(dbError);
+      expect(status).toBe(400);
+      expect(body).toMatchObject({
+        error: 'VALIDATION_ERROR',
+        message: 'Request contains characters that are not allowed',
+      });
+      expect(logger.error).not.toHaveBeenCalled();
+    }
+  });
+
   it('hides unexpected errors and logs them in full', () => {
     const boom = new Error('boom: connection string postgres://secret');
     const { status, body, logger } = run(boom);

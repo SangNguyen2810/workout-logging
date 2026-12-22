@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { MESSAGES } from '../common/api-messages.js';
 import { CLOCK, type Clock } from '../common/clock.js';
 import { localDate, type IsoDate } from '../common/dates.js';
 import { ExerciseCatalogService } from '../exercises/exercise-catalog.service.js';
@@ -36,8 +37,6 @@ export type PersonalRecordsView = {
   previous?: PeriodView;
   change?: Record<Metric, number | null>;
 };
-
-const NO_SETS = 'No sets logged for this exercise';
 
 const EMPTY_RECORDS: Records = {
   maxWeight: null,
@@ -118,7 +117,7 @@ export class PersonalRecordsService {
         }),
       ) as Record<Metric, number | null>;
     }
-    return { data, message: allTime ? null : NO_SETS };
+    return { data, message: allTime ? null : MESSAGES.personalRecords.NO_SETS };
   }
 
   /**

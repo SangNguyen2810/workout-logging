@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+} from '@nestjs/common';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import {
   createUserSchema,
@@ -14,6 +23,7 @@ export class UsersController {
   constructor(private readonly users: UsersService) {}
 
   @Post()
+  @HttpCode(HttpStatus.CREATED)
   async create(
     @Body(new ZodValidationPipe(createUserSchema)) body: CreateUserBody,
   ) {
@@ -21,6 +31,7 @@ export class UsersController {
   }
 
   @Get(':userId')
+  @HttpCode(HttpStatus.OK)
   async get(
     @Param(new ZodValidationPipe(userIdParamsSchema))
     params: {
@@ -31,6 +42,7 @@ export class UsersController {
   }
 
   @Patch(':userId')
+  @HttpCode(HttpStatus.OK)
   async update(
     @Param(new ZodValidationPipe(userIdParamsSchema))
     params: { userId: string },

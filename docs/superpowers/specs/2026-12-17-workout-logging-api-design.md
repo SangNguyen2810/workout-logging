@@ -1,6 +1,6 @@
 # Workout Logging API — Design
 
-Status: approved · 2026-12-17 · revised 2026-12-20 (users and timezone-aware times, see docs/engineering/0001 and 0002; muscle group tables, see 0003; idempotent logging, see 0004; review fixes: response envelope, covering PR index, cursors bound to filters, curated exercise list; Vitest and oxlint, the NestJS 12 defaults)
+Status: approved · 2026-12-17 · revised 2026-12-20 (users and timezone-aware times, see docs/engineering/0001 and 0002; muscle group tables, see 0003; idempotent logging, see 0004; review fixes: response envelope, covering PR index, cursors bound to filters, curated exercise list; Vitest and oxlint, the NestJS 12 defaults) · revised 2026-12-22 (error boundaries: a message per validation rule, shared text-field rule, `415`, `/health` `503`, weight decimals)
 
 ## 1. Intent
 
@@ -255,7 +255,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 ```json
 { "id": "client-42", "name": "Lan Nguyen", "timezone": "Asia/Ho_Chi_Minh" }
 ```
-- Rules: `id` required, 1–64 characters of `[A-Za-z0-9_-]`; `name` optional, trimmed 1–100 characters; `timezone` optional, a valid IANA name (default `Asia/Ho_Chi_Minh`). Clients should send the device timezone.
+- Rules: `id` required, 1–64 characters of `[A-Za-z0-9_-]`; `name` optional, a text field (§6.6) of 1–100 characters; `timezone` optional, a valid IANA name (default `Asia/Ho_Chi_Minh`). Clients should send the device timezone.
 - `201` returns `{ "data": { "id", "name", "timezone", "createdAt", "updatedAt" } }`. An existing id returns `409 CONFLICT`. Two concurrent creates of the same id: the primary key lets one succeed and the other gets `409`.
 
 **`GET /users/:userId`**: `200` with the same shape, or `404 NOT_FOUND`.
@@ -270,7 +270,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 ] }
 ```
 - The user must exist (`404` otherwise).
-- Rules: 1–100 entries; each needs a `performedAt` that is a strict UTC timestamp (`YYYY-MM-DDTHH:mm:ss[.SSS]Z`, a real calendar date, no offsets) no earlier than `2000-01-01T00:00:00Z` and no more than 5 minutes after the server's current time; a non-empty `exerciseName` (≤ 100 characters); 1–50 sets. Each set needs integer `reps` from 1 to 1000; `weight` ≥ 0 and ≤ 1000 kg-equivalent (0 allows bodyweight); and a `unit` from the registry. Sets in one entry may mix units.
+- Rules: 1–100 entries; each needs a `performedAt` that is a strict UTC timestamp (`YYYY-MM-DDTHH:mm:ss[.SSS]Z`, a real calendar date, no offsets) no earlier than `2000-01-01T00:00:00Z` and no more than 5 minutes after the server's current time; an `exerciseName` that is a text field (§6.6) of 1–100 characters; 1–50 sets. Each set needs integer `reps` from 1 to 1000; `weight` ≥ 0 and ≤ 1000 kg-equivalent (0 allows bodyweight) with at most 1 decimal place (plates and dumbbells come in steps of 0.5 or more, so 102.5 is valid and 102.25 is not); and a `unit` from the registry. Sets in one entry may mix units.
 - `201` returns the created entries in the history shape (below), with ids.
 - All entries are written in one transaction, using multi-row inserts (one for entries, one for sets).
 - Optional header `Idempotency-Key` (1–255 visible ASCII characters). The first request with a key saves the entries and stores its `201` body. A repeat with the same key and body returns that stored body with `201` and the header `Idempotent-Replayed: true`, and saves nothing. The same key with a different body returns `409 CONFLICT`. Of two concurrent requests with one key, the second waits for the first, then replays it. See [0004](../../engineering/0004-idempotent-logging.md).
@@ -278,7 +278,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 
 **`GET /users/:userId/workouts`**: history
 - The user must exist (`404` otherwise).
-- Query: `exercise` (partial, case-insensitive, normalized like exercise names, also matching aliases; `%` and `_` escaped), `muscleGroup` (a known group code, otherwise `400` with `muscleGroup must be one of: <codes>`), `from`, `to` (inclusive local days), `unit` (default: the unit as entered), `limit` (1–100, default 20), `cursor`.
+- Query: `exercise` (a text field, §6.6; partial, case-insensitive, normalized like exercise names, also matching aliases; `%` and `_` escaped), `muscleGroup` (a known group code, otherwise `400` with `muscleGroup must be one of: <codes>`), `from`, `to` (inclusive local days), `unit` (default: the unit as entered), `limit` (1–100, default 20), `cursor`.
 - Order: `performed_at DESC, id DESC`, so workouts on the same day appear in the order they happened. The cursor is opaque base64url of `(performed_at, id)` plus a short hash of the filters (`exercise`, `muscleGroup`, `from`, `to`); a cursor sent with different filters returns `400`. The query is a keyset query, so page depth adds no cost. With no exercise filter, or one matching exercise, it walks one index in order. When a filter matches several exercises, Postgres either filters the `(user_id, performed_at)` index or sorts the matching rows; the benchmark (§6.8) measures that case rather than assuming it.
 - Exercise and muscle group filters resolve first to a set of exercise ids (the catalog is small; the muscle group filter reads `exercise_muscle_groups` joined to `muscle_groups` by `code`), then `exercise_id = ANY($ids)` on the indexed entries.
 ```json
@@ -292,7 +292,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 
 **`GET /users/:userId/personal-records`**: PRs
 - The user must exist (`404` otherwise).
-- Query: `exercise` (required; exact match after normalizing, aliases resolved), `unit` (default `BASE_UNIT`, kg), and optionally `from`/`to` with `compareFrom`/`compareTo` (local days).
+- Query: `exercise` (required text field, §6.6; exact match after normalizing, aliases resolved), `unit` (default `BASE_UNIT`, kg), and optionally `from`/`to` with `compareFrom`/`compareTo` (local days).
 - **Default with no dates:** `current` = this calendar month (1st → today), `previous` = all of last calendar month, both in the user's timezone.
 - With `from`/`to` only: `current` is that range and there is no comparison. `compareFrom`/`compareTo` must be given together, and only alongside `from`/`to`.
 - `allTime` is always included.
@@ -312,22 +312,26 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 - **Record values:** `weight` is presented like history (unchanged when the unit matches the stored one). `maxWeight.value` equals that weight. Volume and estimated 1RM values are converted from the stored kg metric, `round2(fromKg(value_kg, unit))`, never multiplied from an already rounded weight.
 - **Bodyweight sets** (weight 0) count like any other: an exercise only ever logged at 0 has records of 0 for every metric. The README notes this.
 
-**`GET /exercises`**: lists the catalog (optional `search`, `muscleGroup` with the same validation as history), so clients can discover names. Each exercise carries its group codes.
+**`GET /exercises`**: lists the catalog (optional `search`, a text field per §6.6, and `muscleGroup` with the same validation as history), so clients can discover names. Each exercise carries its group codes.
 
 **`GET /muscle-groups`**: lists every group as `{ "data": [ { "code": "chest", "name": "Chest" } ] }`, ordered by name, so clients can build a picker and show display names.
 
-**`GET /health`**: liveness and database check.
+**`GET /health`**: liveness and database check, in the standard `@nestjs/terminus` shape (not the `data` envelope). `200` when every check is up; `503` with the same shape when one is down (`error.database.message: "Database unreachable"`), so load balancers and orchestrators see an unhealthy instance rather than a server error. Driver errors are logged, never returned.
 
 ### 6.6 Errors and validation
 
 - `ZodValidationPipe` validates params, query and body against per-route schemas. On failure it throws a domain `ValidationError` carrying Zod's issues.
+- Every error code and client-facing message lives in `src/common/api-messages.ts` (`ERROR_CODES`, `MESSAGES`); status numbers use Nest's `HttpStatus`, and every route declares its success status with `@HttpCode`.
+- Every validation rule has its own message naming the field: `entries is required`, `reps must be a whole number from 1 to 1000`, `exerciseName must not be blank`, `limit must be given only once` for a repeated query parameter, `Request body must be a JSON object`. Zod's generic wording is never returned. A malformed day reports only its own error, never a second, false range error.
+- **Text fields** (`name`, `exerciseName`, and the `exercise` and `search` filters) share one rule (`textField` in `src/common/fields.ts`): trimmed, 1 to the field's maximum length, at least one visible character (whitespace, zero-width and other format characters alone count as blank), and no control characters or lone UTF-16 surrogates. This keeps NUL, which Postgres `text` cannot store, from reaching the database as a `500`. As a backstop, the filter answers Postgres's invalid-text errors (`22021`, `22P05`) with `400`.
 - A global exception filter maps everything to one shape:
 ```json
 { "statusCode": 400, "error": "VALIDATION_ERROR", "message": "Request validation failed",
-  "details": [ { "path": "entries[2].sets[0].weight", "code": "too_small", "message": "Weight must be ≥ 0" } ],
+  "details": [ { "path": "entries[2].sets[0].weight", "code": "too_small", "message": "weight must be 0 or more" } ],
   "requestId": "…" }
 ```
-- Error codes: `400 VALIDATION_ERROR` (including unsupported unit, unknown muscle group, invalid timezone, non-UTC, future or pre-2000 `performedAt`, malformed JSON, a bad cursor or one from different filters, an invalid `Idempotency-Key`), `404 NOT_FOUND` (unknown routes and unknown users), `409 CONFLICT` (creating a user whose id exists; an `Idempotency-Key` reused with a different body), `413 PAYLOAD_TOO_LARGE` (body over 1 MB), `500 INTERNAL_ERROR` (no stack trace leaked; full error logged).
+- Error codes: `400 VALIDATION_ERROR` (including unsupported unit, unknown muscle group, invalid timezone, non-UTC, future or pre-2000 `performedAt`, invalid text, malformed JSON, a body that can't be decompressed, a bad cursor or one from different filters, an invalid `Idempotency-Key`), `404 NOT_FOUND` (unknown routes and unknown users), `409 CONFLICT` (creating a user whose id exists; an `Idempotency-Key` reused with a different body), `413 PAYLOAD_TOO_LARGE` (body over 1 MB), `415 UNSUPPORTED_MEDIA_TYPE` (a charset other than UTF-8, or a `Content-Encoding` other than gzip, deflate, br or identity), `500 INTERNAL_ERROR` (no stack trace leaked; full error logged).
+- Framework and body-parser errors are answered with fixed messages from `MESSAGES`; a library's own message (such as a zlib error) is never returned.
 - Validation failures are logged as described in §5.6.
 
 ### 6.7 Concurrency
@@ -354,8 +358,8 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 
 ### 6.10 Testing
 
-- **Unit (no DB):** unit conversion and round-trip, Epley/volume/max calculations, tie-breaking, name normalization, cursor encode/decode (and rejection when the filters differ), idempotency body hashing (key order doesn't matter), instant → local day in several timezones, "today" per timezone, the period resolver for this month vs last month (fixed `Clock`, including January → December of the previous year and month-length edges), and Zod schemas for every invalid-input case in §6.5–6.6 (including offsets and future `performedAt`, invalid timezones).
-- **Integration (real Postgres via Testcontainers):** each endpoint end to end. Covers user create/get/update and `409`/`404`, unknown users on every workout route, day boundaries by user timezone (a workout at 23:00 UTC counts for the next local day in Ho Chi Minh), history following a timezone change, bulk all-or-nothing rollback, mixed units, partial-match filters, muscle group filter (and `400` for an unknown group), catalog sync (links replaced, removed groups deleted, invalid config refused), `GET /muscle-groups`, cursor walk with no duplicates or gaps, empty results with message, PR comparison, concurrent writes, idempotent replays (same key replays, different body `409`, concurrent requests with one key save once, keys scoped per user), `GET /exercises` hiding exercises clients typed in, alias-aware history search, a cursor reused with other filters, the `data` envelope on every endpoint, and the error shape.
+- **Unit (no DB):** unit conversion and round-trip, Epley/volume/max calculations, tie-breaking, name normalization, cursor encode/decode (and rejection when the filters differ), idempotency body hashing (key order doesn't matter), instant → local day in several timezones, "today" per timezone, the period resolver for this month vs last month (fixed `Clock`, including January → December of the previous year and month-length edges), and Zod schemas for every invalid-input case in §6.5–6.6 with its exact message (including offsets and future `performedAt`, invalid timezones, invalid text, repeated query parameters and weight decimals), and the exception filter for every body-parser error type.
+- **Integration (real Postgres via Testcontainers):** each endpoint end to end. Covers user create/get/update and `409`/`404`, unknown users on every workout route, day boundaries by user timezone (a workout at 23:00 UTC counts for the next local day in Ho Chi Minh), history following a timezone change, bulk all-or-nothing rollback, mixed units, partial-match filters, muscle group filter (and `400` for an unknown group), catalog sync (links replaced, removed groups deleted, invalid config refused), `GET /muscle-groups`, cursor walk with no duplicates or gaps, empty results with message, PR comparison, concurrent writes, idempotent replays (same key replays, different body `409`, concurrent requests with one key save once, keys scoped per user), `GET /exercises` hiding exercises clients typed in, alias-aware history search, a cursor reused with other filters, the `data` envelope on every endpoint, the error shape, NUL in every text input returning `400`, unsupported charsets and encodings returning `415`, and `/health` returning `200` and `503`.
 - Test design over coverage: each test names the behavior it protects.
 
 ### 6.11 Documentation
@@ -371,7 +375,7 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 3. **Unknown or never-logged exercise returns 200 with null records**, consistent with "no data is not an error".
 4. **Default comparison is this month to date vs all of last month**, not the same number of days.
 5. **Epley is applied to 1-rep sets too**, so their estimated 1RM is 3.3% above the weight lifted; the README documents this.
-6. **Validation limits:** reps 1–1000, weight 0–1000 kg-equivalent, 1–50 sets, 1–100 entries, `performedAt` from 2000-01-01 to 5 minutes in the future.
+6. **Validation limits:** reps 1–1000, weight 0–1000 kg-equivalent with at most 1 decimal place, 1–50 sets, 1–100 entries, `performedAt` from 2000-01-01 to 5 minutes in the future, text fields with at least one visible character and no control characters.
 7. **Vitest** (the NestJS 12 default) for tests, with Testcontainers for Postgres, and **oxlint** for linting. NestJS 12 packages are ESM only, so the project is ESM; Jest would need experimental VM modules or a transform layer to load them.
 8. **Shared exercise rows, curated list.** Exercises are global rows, but `GET /exercises` lists only those from the config file (`in_catalog`); exercises a client typed in stay out of the shared list.
 9. **Users have no delete endpoint**, matching entries, which can't be deleted either.
@@ -380,4 +384,4 @@ performed_at >= ($from::timestamp AT TIME ZONE $tz) AND performed_at < (($to::da
 
 ## 8. Left to implementation
 
-File layout inside modules, exact log field names, Mermaid diagram details, seed data distribution, and the wording of error messages.
+File layout inside modules, exact log field names, Mermaid diagram details and seed data distribution. Error message wording is kept in `src/common/api-messages.ts`.

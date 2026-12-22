@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { MESSAGES } from '../common/api-messages.js';
+import { typeError } from '../common/fields.js';
 
 /**
  * An optional `muscleGroup` that must be a known code. The codes are read when each request is
@@ -7,13 +9,13 @@ import { z } from 'zod';
  */
 export function buildMuscleGroupFilter(getCodes: () => readonly string[]) {
   return z
-    .string()
+    .string({ error: typeError('muscleGroup', 'a string', 'query') })
     .superRefine((value, ctx) => {
       const codes = getCodes();
       if (!codes.includes(value)) {
         ctx.addIssue({
           code: 'custom',
-          message: `muscleGroup must be one of: ${[...codes].sort().join(', ')}`,
+          message: MESSAGES.exercises.MUSCLE_GROUP_INVALID(codes),
         });
       }
     })

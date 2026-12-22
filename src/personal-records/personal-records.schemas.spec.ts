@@ -86,3 +86,73 @@ describe('prQuerySchema', () => {
     expect(details(query).map((d) => d.path)).toContain(path);
   });
 });
+
+describe('prQuerySchema messages', () => {
+  it.each([
+    ['a missing exercise', {}, 'exercise', 'exercise is required'],
+    [
+      'a blank exercise',
+      { exercise: ' ' },
+      'exercise',
+      'exercise must not be blank',
+    ],
+    [
+      'an overlong exercise',
+      { exercise: 'x'.repeat(101) },
+      'exercise',
+      'exercise must be at most 100 characters',
+    ],
+    [
+      'a NUL in exercise',
+      { exercise: 'a\u0000b' },
+      'exercise',
+      'exercise must not contain control characters or invalid Unicode',
+    ],
+    [
+      'a repeated exercise',
+      { exercise: ['a', 'b'] },
+      'exercise',
+      'exercise must be given only once',
+    ],
+    [
+      'from without to',
+      { exercise: 'x', from: '2026-12-01' },
+      'to',
+      'from and to must be given together',
+    ],
+    [
+      'from after to',
+      { exercise: 'x', from: '2026-12-10', to: '2026-12-01' },
+      'to',
+      'to must be on or after from',
+    ],
+    [
+      'a comparison without a range',
+      { exercise: 'x', compareFrom: '2026-11-01', compareTo: '2026-11-30' },
+      'compareFrom',
+      'compareFrom and compareTo can only be given with from and to',
+    ],
+  ])('explains %s', (_name, query, path, message) => {
+    expect(details(query)).toEqual([
+      expect.objectContaining({ path, message }),
+    ]);
+  });
+
+  it('reports only the malformed day, not a false range error', () => {
+    expect(details({ exercise: 'x', from: 'x', to: '2026-01-01' })).toEqual([
+      expect.objectContaining({
+        path: 'from',
+        message: 'from must be a date like 2026-12-17',
+      }),
+    ]);
+    expect(
+      details({
+        exercise: 'x',
+        from: '2026-12-01',
+        to: '2026-12-10',
+        compareFrom: 'x',
+        compareTo: '2026-11-01',
+      }),
+    ).toEqual([expect.objectContaining({ path: 'compareFrom' })]);
+  });
+});

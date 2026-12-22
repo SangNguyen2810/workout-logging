@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { MESSAGES } from '../common/api-messages.js';
 import { ConflictError, NotFoundError } from '../common/errors.js';
 import { pgErrorCode, UNIQUE_VIOLATION } from '../database/pg-errors.js';
 import { UsersRepository, type UserRow } from './users.repository.js';
@@ -34,7 +35,7 @@ export class UsersService {
       return toView(await this.repository.insert(body));
     } catch (error) {
       if (pgErrorCode(error) === UNIQUE_VIOLATION)
-        throw new ConflictError('User already exists');
+        throw new ConflictError(MESSAGES.users.ALREADY_EXISTS);
       throw error;
     }
   }
@@ -45,14 +46,14 @@ export class UsersService {
 
   async update(id: string, body: UpdateUserBody): Promise<UserView> {
     const row = await this.repository.update(id, body);
-    if (!row) throw new NotFoundError('User not found');
+    if (!row) throw new NotFoundError(MESSAGES.users.NOT_FOUND);
     return toView(row);
   }
 
   /** The user, for routes that need their timezone. Users are never created implicitly. */
   async requireUser(id: string): Promise<UserRow> {
     const row = await this.repository.findById(id);
-    if (!row) throw new NotFoundError('User not found');
+    if (!row) throw new NotFoundError(MESSAGES.users.NOT_FOUND);
     return row;
   }
 }

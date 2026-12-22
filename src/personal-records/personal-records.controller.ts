@@ -1,4 +1,11 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Query,
+} from '@nestjs/common';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { userIdParamsSchema } from '../users/users.schemas.js';
 import { prQuerySchema, type PrQuery } from './personal-records.schemas.js';
@@ -9,6 +16,7 @@ export class PersonalRecordsController {
   constructor(private readonly personalRecords: PersonalRecordsService) {}
 
   @Get()
+  @HttpCode(HttpStatus.OK)
   get(
     @Param(new ZodValidationPipe(userIdParamsSchema))
     params: { userId: string },

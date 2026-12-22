@@ -144,6 +144,18 @@ describe('exercise catalog', () => {
     );
   });
 
+  it('rejects a NUL in search with 400, not a database error', async () => {
+    const res = await http().get('/exercises?search=a%00b').expect(400);
+    expect(res.body.details).toEqual([
+      {
+        path: 'search',
+        code: 'custom',
+        message:
+          'search must not contain control characters or invalid Unicode',
+      },
+    ]);
+  });
+
   it('rejects unknown query parameters', async () => {
     const res = await http().get('/exercises?foo=1').expect(400);
     expect(res.body.details[0]).toMatchObject({

@@ -248,6 +248,18 @@ describe('GET /users/:userId/personal-records', () => {
     expect(body.data).not.toHaveProperty('change');
   });
 
+  it('rejects a NUL in the exercise with 400, not a database error', async () => {
+    const res = await get('u1', { exercise: 'bench\u0000' }).expect(400);
+    expect(res.body.details).toEqual([
+      {
+        path: 'exercise',
+        code: 'custom',
+        message:
+          'exercise must not contain control characters or invalid Unicode',
+      },
+    ]);
+  });
+
   it('rejects invalid query combinations', async () => {
     const res = await get('u1', {
       exercise: 'bench press',

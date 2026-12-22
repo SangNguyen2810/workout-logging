@@ -295,3 +295,245 @@ describe('idempotencyKeySchema', () => {
     ).toBe('idempotency-key');
   });
 });
+
+describe('log workouts messages', () => {
+  it.each([
+    [
+      'a body that is not an object',
+      [],
+      '',
+      'Request body must be a JSON object',
+    ],
+    ['a missing body', undefined, '', 'Request body must be a JSON object'],
+    ['missing entries', {}, 'entries', 'entries is required'],
+    [
+      'entries that are not an array',
+      { entries: {} },
+      'entries',
+      'entries must be an array',
+    ],
+    ['no entries', { entries: [] }, 'entries', 'entries must have 1–100 items'],
+    [
+      'an entry that is not an object',
+      { entries: [1] },
+      'entries[0]',
+      'Each entry must be an object',
+    ],
+    [
+      'a missing performedAt',
+      withEntry({ performedAt: undefined }),
+      'entries[0].performedAt',
+      'performedAt is required',
+    ],
+    [
+      'a missing exerciseName',
+      withEntry({ exerciseName: undefined }),
+      'entries[0].exerciseName',
+      'exerciseName is required',
+    ],
+    [
+      'a numeric exerciseName',
+      withEntry({ exerciseName: 7 }),
+      'entries[0].exerciseName',
+      'exerciseName must be a string',
+    ],
+    [
+      'a zero-width exerciseName',
+      withEntry({ exerciseName: '\u200B' }),
+      'entries[0].exerciseName',
+      'exerciseName must not be blank',
+    ],
+    [
+      'a NUL in exerciseName',
+      withEntry({ exerciseName: 'Sq\u0000uat' }),
+      'entries[0].exerciseName',
+      'exerciseName must not contain control characters or invalid Unicode',
+    ],
+    [
+      'an overlong exerciseName',
+      withEntry({ exerciseName: 'x'.repeat(101) }),
+      'entries[0].exerciseName',
+      'exerciseName must be at most 100 characters',
+    ],
+    [
+      'missing sets',
+      withEntry({ sets: undefined }),
+      'entries[0].sets',
+      'sets is required',
+    ],
+    [
+      'more than 50 sets',
+      withEntry({ sets: Array.from({ length: 51 }, () => set) }),
+      'entries[0].sets',
+      'sets must have 1–50 items',
+    ],
+    [
+      'a set that is not an object',
+      withEntry({ sets: ['x'] }),
+      'entries[0].sets[0]',
+      'Each set must be an object',
+    ],
+    [
+      'missing reps',
+      withSet({ reps: undefined }),
+      'entries[0].sets[0].reps',
+      'reps is required',
+    ],
+    [
+      'fractional reps',
+      withSet({ reps: 2.5 }),
+      'entries[0].sets[0].reps',
+      'reps must be a whole number from 1 to 1000',
+    ],
+    [
+      'zero reps',
+      withSet({ reps: 0 }),
+      'entries[0].sets[0].reps',
+      'reps must be a whole number from 1 to 1000',
+    ],
+    [
+      'reps as a string',
+      withSet({ reps: '5' }),
+      'entries[0].sets[0].reps',
+      'reps must be a whole number',
+    ],
+    [
+      'missing weight',
+      withSet({ weight: undefined }),
+      'entries[0].sets[0].weight',
+      'weight is required',
+    ],
+    [
+      'negative weight',
+      withSet({ weight: -5 }),
+      'entries[0].sets[0].weight',
+      'weight must be 0 or more',
+    ],
+    [
+      'weight as a string',
+      withSet({ weight: '100' }),
+      'entries[0].sets[0].weight',
+      'weight must be a number',
+    ],
+    [
+      'infinite weight',
+      withSet({ weight: Infinity }),
+      'entries[0].sets[0].weight',
+      'weight must be a number',
+    ],
+    [
+      'weight with 2 decimals',
+      withSet({ weight: 102.25 }),
+      'entries[0].sets[0].weight',
+      'weight must have at most 1 decimal place',
+    ],
+    [
+      'a missing unit',
+      withSet({ unit: undefined }),
+      'entries[0].sets[0].unit',
+      'unit is required',
+    ],
+  ])('explains %s', (_name, body, path, message) => {
+    expect(details(logSchema, body)).toEqual([
+      expect.objectContaining({ path, message }),
+    ]);
+  });
+
+  it('accepts weights with up to 1 decimal, despite float noise', () => {
+    for (const weight of [0, 100, 2.5, 102.5, 0.1 + 0.2, 0.7 * 3])
+      expect(() => logSchema.parse(withSet({ weight }))).not.toThrow();
+  });
+});
+
+describe('history query messages', () => {
+  const schema = buildHistoryQuerySchema(() => ['chest', 'back']);
+
+  it.each([
+    [
+      'a blank exercise',
+      { exercise: ' ' },
+      'exercise',
+      'exercise must not be blank',
+    ],
+    [
+      'an overlong exercise',
+      { exercise: 'x'.repeat(101) },
+      'exercise',
+      'exercise must be at most 100 characters',
+    ],
+    [
+      'a NUL in exercise',
+      { exercise: 'a\u0000b' },
+      'exercise',
+      'exercise must not contain control characters or invalid Unicode',
+    ],
+    [
+      'a repeated exercise',
+      { exercise: ['a', 'b'] },
+      'exercise',
+      'exercise must be given only once',
+    ],
+    [
+      'a repeated muscleGroup',
+      { muscleGroup: ['chest', 'back'] },
+      'muscleGroup',
+      'muscleGroup must be given only once',
+    ],
+    [
+      'a repeated unit',
+      { unit: ['kg', 'lb'] },
+      'unit',
+      'unit must be given only once',
+    ],
+    [
+      'limit 0',
+      { limit: '0' },
+      'limit',
+      'limit must be a whole number from 1 to 100',
+    ],
+    [
+      'a fractional limit',
+      { limit: '2.5' },
+      'limit',
+      'limit must be a whole number from 1 to 100',
+    ],
+    [
+      'a non-numeric limit',
+      { limit: 'ten' },
+      'limit',
+      'limit must be a whole number from 1 to 100',
+    ],
+    ['an empty cursor', { cursor: '' }, 'cursor', 'cursor is not valid'],
+    [
+      'an overlong cursor',
+      { cursor: 'x'.repeat(501) },
+      'cursor',
+      'cursor is not valid',
+    ],
+    [
+      'a malformed from',
+      { from: '2026-2-3' },
+      'from',
+      'from must be a date like 2026-12-17',
+    ],
+    [
+      'from after to',
+      { from: '2026-12-10', to: '2026-12-01' },
+      'to',
+      'to must be on or after from',
+    ],
+  ])('explains %s', (_name, query, path, message) => {
+    expect(details(schema, query)).toEqual([
+      expect.objectContaining({ path, message }),
+    ]);
+  });
+
+  it('reports only the malformed day, not a false range error', () => {
+    expect(details(schema, { from: 'x', to: '2026-01-01' })).toEqual([
+      expect.objectContaining({ path: 'from' }),
+    ]);
+    expect(details(schema, { from: '2026-12-01', to: '2026-1-1' })).toEqual([
+      expect.objectContaining({ path: 'to' }),
+    ]);
+  });
+});

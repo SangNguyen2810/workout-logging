@@ -4,6 +4,7 @@ import {
   type PipeTransform,
 } from '@nestjs/common';
 import type { z } from 'zod';
+import { MESSAGES } from './api-messages.js';
 import { ValidationError, type ErrorDetail } from './errors.js';
 
 /** `['entries', 2, 'sets', 0, 'weight']` → `entries[2].sets[0].weight`. */
@@ -24,7 +25,7 @@ export function toErrorDetails(
         issue.keys.map((key) => ({
           path: formatPath([...issue.path, key]),
           code: issue.code,
-          message: `Unrecognized key: ${key}`,
+          message: MESSAGES.common.UNRECOGNIZED_KEY(key),
         }))
       : [
           {

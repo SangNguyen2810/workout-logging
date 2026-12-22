@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { MESSAGES } from './api-messages.js';
 import { parseUtcInstant, type IsoDate } from './dates.js';
 import { ValidationError } from './errors.js';
 
@@ -60,14 +61,15 @@ export function decodeCursor(
     if (!/^[A-Za-z0-9_-]+$/.test(cursor)) throw new Error('not base64url');
     raw = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
   } catch {
-    throw invalid('cursor is not valid');
+    throw invalid(MESSAGES.common.CURSOR_INVALID);
   }
   const parsed = cursorPayload.safeParse(raw);
   const performedAt = parsed.success
     ? parseUtcInstant(parsed.data.performedAt)
     : null;
-  if (!parsed.success || !performedAt) throw invalid('cursor is not valid');
+  if (!parsed.success || !performedAt)
+    throw invalid(MESSAGES.common.CURSOR_INVALID);
   if (parsed.data.f !== filterKey)
-    throw invalid('cursor does not match the current filters');
+    throw invalid(MESSAGES.common.CURSOR_FILTER_MISMATCH);
   return { performedAt, id: parsed.data.id };
 }

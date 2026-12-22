@@ -73,6 +73,30 @@ describe('users API', () => {
     ).toEqual(['id', 'timezone']);
   });
 
+  it('rejects a NUL in the name with 400, not a database error', async () => {
+    const res = await http()
+      .post('/users')
+      .send({ id: 'u1', name: 'Lan\u0000' })
+      .expect(400);
+    expect(res.body.details).toEqual([
+      {
+        path: 'name',
+        code: 'custom',
+        message: 'name must not contain control characters or invalid Unicode',
+      },
+    ]);
+    await http().get('/users/u1').expect(404);
+  });
+
+  it('rejects a NUL in the name on update', async () => {
+    await http().post('/users').send({ id: 'u1' }).expect(201);
+    const res = await http()
+      .patch('/users/u1')
+      .send({ name: 'a\u0000b' })
+      .expect(400);
+    expect(res.body.details[0].path).toBe('name');
+  });
+
   it('gets a user', async () => {
     await http().post('/users').send({ id: 'u1', name: 'Lan' });
     const { body } = await http().get('/users/u1').expect(200);

@@ -366,6 +366,29 @@ describe('GET /users/:userId/workouts', () => {
     }).expect(200);
   });
 
+  it('rejects a NUL in the exercise filter with 400, not a database error', async () => {
+    const res = await get('u1', { exercise: 'bench\u0000' }).expect(400);
+    expect(res.body.details).toEqual([
+      {
+        path: 'exercise',
+        code: 'custom',
+        message:
+          'exercise must not contain control characters or invalid Unicode',
+      },
+    ]);
+  });
+
+  it('reports only the malformed day, not a false range error', async () => {
+    const res = await get('u1', { from: 'x', to: '2026-12-01' }).expect(400);
+    expect(res.body.details).toEqual([
+      {
+        path: 'from',
+        code: 'custom',
+        message: 'from must be a date like 2026-12-17',
+      },
+    ]);
+  });
+
   it('rejects a tampered cursor', async () => {
     const res = await get('u1', { cursor: 'abc' }).expect(400);
     expect(res.body.details[0].path).toBe('cursor');

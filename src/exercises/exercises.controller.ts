@@ -1,4 +1,5 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, HttpCode, HttpStatus, Query } from '@nestjs/common';
+import { MESSAGES } from '../common/api-messages.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { ExerciseCatalogService } from './exercise-catalog.service.js';
 import { buildListExercisesQuerySchema } from './exercises.schemas.js';
@@ -17,6 +18,7 @@ export class ExercisesController {
 
   /** The shared catalog, for clients to discover exercise names. Exercises clients typed in are not listed. */
   @Get('exercises')
+  @HttpCode(HttpStatus.OK)
   async list(@Query() query: unknown) {
     const filter = this.listQuery.transform(query, { type: 'query' });
     const rows = await this.catalog.listCatalog(filter);
@@ -26,11 +28,12 @@ export class ExercisesController {
         name: row.name,
         muscleGroups: row.muscleGroups,
       })),
-      message: rows.length === 0 ? 'No exercises found' : null,
+      message: rows.length === 0 ? MESSAGES.exercises.NONE_FOUND : null,
     };
   }
 
   @Get('muscle-groups')
+  @HttpCode(HttpStatus.OK)
   muscleGroups() {
     return { data: this.catalog.muscleGroups() };
   }

@@ -7,11 +7,17 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { PinoLogger } from 'nestjs-pino';
+import { ERROR_CODES, MESSAGES, type ErrorCode } from './api-messages.js';
+import {
+  CHARACTER_NOT_IN_REPERTOIRE,
+  pgErrorCode,
+  UNTRANSLATABLE_CHARACTER,
+} from '../database/pg-errors.js';
 import { AppError, type ErrorDetail } from './errors.js';
 
 type ErrorBody = {
   statusCode: number;
-  error: string;
+  error: ErrorCode;
   message: string;
   details: ErrorDetail[];
   requestId: string | null;
@@ -19,46 +25,125 @@ type ErrorBody = {
 
 type Rendered = Omit<ErrorBody, 'requestId'>;
 
-const HTTP_CODES: Partial<Record<number, string>> = {
-  [HttpStatus.BAD_REQUEST]: 'VALIDATION_ERROR',
-  [HttpStatus.NOT_FOUND]: 'NOT_FOUND',
-  [HttpStatus.CONFLICT]: 'CONFLICT',
-  [HttpStatus.PAYLOAD_TOO_LARGE]: 'PAYLOAD_TOO_LARGE',
-};
-
-const INTERNAL: Rendered = {
-  statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-  error: 'INTERNAL_ERROR',
-  message: 'Internal server error',
-  details: [],
-};
+const fixedError = (
+  statusCode: HttpStatus,
+  error: ErrorCode,
+  message: string,
+): Rendered => ({ statusCode, error, message, details: [] });
 
 /**
- * Errors raised by Express's body parser before a route runs. Nest wraps them in an HttpException
- * with the parser error as `cause`, so both forms are recognized.
+ * Fixed responses for framework errors by status. The framework's own message is never returned: it
+ * can name internals (a zlib error, a library's wording) and would bypass `MESSAGES`.
  */
-function bodyParserError(exception: unknown): Rendered | null {
-  const typeOf = (e: unknown) => (e as { type?: unknown } | null)?.type;
-  const type =
-    typeOf(exception) ??
-    (exception instanceof Error ? typeOf(exception.cause) : undefined);
-  if (type === 'entity.parse.failed') {
-    return {
-      statusCode: 400,
-      error: 'VALIDATION_ERROR',
-      message: 'Malformed JSON body',
-      details: [],
-    };
-  }
-  if (type === 'entity.too.large') {
-    return {
-      statusCode: 413,
-      error: 'PAYLOAD_TOO_LARGE',
-      message: 'Request body is too large',
-      details: [],
-    };
+const BY_STATUS: Partial<Record<number, Rendered>> = {
+  [HttpStatus.BAD_REQUEST]: fixedError(
+    HttpStatus.BAD_REQUEST,
+    ERROR_CODES.VALIDATION_ERROR,
+    MESSAGES.common.BAD_REQUEST,
+  ),
+  [HttpStatus.NOT_FOUND]: fixedError(
+    HttpStatus.NOT_FOUND,
+    ERROR_CODES.NOT_FOUND,
+    MESSAGES.common.ROUTE_NOT_FOUND,
+  ),
+  [HttpStatus.CONFLICT]: fixedError(
+    HttpStatus.CONFLICT,
+    ERROR_CODES.CONFLICT,
+    MESSAGES.common.CONFLICT,
+  ),
+  [HttpStatus.PAYLOAD_TOO_LARGE]: fixedError(
+    HttpStatus.PAYLOAD_TOO_LARGE,
+    ERROR_CODES.PAYLOAD_TOO_LARGE,
+    MESSAGES.common.BODY_TOO_LARGE,
+  ),
+  [HttpStatus.UNSUPPORTED_MEDIA_TYPE]: fixedError(
+    HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+    ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+    MESSAGES.common.UNSUPPORTED_MEDIA_TYPE,
+  ),
+};
+
+/** Body parser error types (`err.type`) and how each is answered. */
+const BODY_PARSER_TYPES: Partial<Record<string, Rendered>> = {
+  'entity.parse.failed': fixedError(
+    HttpStatus.BAD_REQUEST,
+    ERROR_CODES.VALIDATION_ERROR,
+    MESSAGES.common.MALFORMED_JSON,
+  ),
+  'entity.too.large': BY_STATUS[HttpStatus.PAYLOAD_TOO_LARGE],
+  'request.size.invalid': fixedError(
+    HttpStatus.BAD_REQUEST,
+    ERROR_CODES.VALIDATION_ERROR,
+    MESSAGES.common.BODY_LENGTH_MISMATCH,
+  ),
+  'request.aborted': fixedError(
+    HttpStatus.BAD_REQUEST,
+    ERROR_CODES.VALIDATION_ERROR,
+    MESSAGES.common.REQUEST_ABORTED,
+  ),
+  'charset.unsupported': fixedError(
+    HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+    ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+    MESSAGES.common.UNSUPPORTED_CHARSET,
+  ),
+  'encoding.unsupported': fixedError(
+    HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+    ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+    MESSAGES.common.UNSUPPORTED_ENCODING,
+  ),
+};
+
+const INTERNAL = fixedError(
+  HttpStatus.INTERNAL_SERVER_ERROR,
+  ERROR_CODES.INTERNAL_ERROR,
+  MESSAGES.common.INTERNAL_ERROR,
+);
+
+/** Text Postgres cannot store or convert. Validation rejects it first; this is the backstop. */
+const INVALID_TEXT_SQLSTATES = new Set([
+  CHARACTER_NOT_IN_REPERTOIRE,
+  UNTRANSLATABLE_CHARACTER,
+]);
+
+type ParserError = { type?: unknown; status?: unknown };
+
+/**
+ * An error raised by Express's body parser before a route runs: it has a string `type`, or is an
+ * `http-errors` error (numeric `status`, boolean `expose`) such as a body that failed to decompress.
+ * Nest wraps it in an HttpException with the parser error as `cause`, so both forms are recognized.
+ */
+function parserErrorOf(exception: unknown): ParserError | null {
+  const candidates = [
+    exception,
+    exception instanceof Error ? exception.cause : undefined,
+  ];
+  for (const candidate of candidates) {
+    const e = candidate as
+      { type?: unknown; status?: unknown; expose?: unknown } | null | undefined;
+    if (
+      typeof e?.type === 'string' ||
+      (typeof e?.status === 'number' && typeof e.expose === 'boolean')
+    )
+      return e;
   }
   return null;
+}
+
+function bodyParserError(exception: unknown): Rendered | null {
+  const error = parserErrorOf(exception);
+  if (!error) return null;
+  const known =
+    typeof error.type === 'string' ? BODY_PARSER_TYPES[error.type] : undefined;
+  if (known) return known;
+  // A body that could not be decompressed or decoded has no type of its own.
+  if (typeof error.status !== 'number') return null;
+  if (error.status === HttpStatus.BAD_REQUEST)
+    return fixedError(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      MESSAGES.common.UNREADABLE_BODY,
+    );
+  return BY_STATUS[error.status] ?? null;
 }
 
 function render(exception: unknown): Rendered {
@@ -73,24 +158,16 @@ function render(exception: unknown): Rendered {
   const fromBodyParser = bodyParserError(exception);
   if (fromBodyParser) return fromBodyParser;
   if (exception instanceof HttpException) {
-    const statusCode = exception.getStatus();
-    if (statusCode === HttpStatus.NOT_FOUND) {
-      return {
-        statusCode,
-        error: 'NOT_FOUND',
-        message: 'Route not found',
-        details: [],
-      };
-    }
-    const code = HTTP_CODES[statusCode];
-    if (code)
-      return {
-        statusCode,
-        error: code,
-        message: exception.message,
-        details: [],
-      };
+    const known = BY_STATUS[exception.getStatus()];
+    if (known) return known;
   }
+  const sqlState = pgErrorCode(exception);
+  if (sqlState && INVALID_TEXT_SQLSTATES.has(sqlState))
+    return fixedError(
+      HttpStatus.BAD_REQUEST,
+      ERROR_CODES.VALIDATION_ERROR,
+      MESSAGES.common.INVALID_TEXT,
+    );
   return INTERNAL;
 }
 
@@ -105,7 +182,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const res = http.getResponse<Response>();
     const rendered = render(exception);
 
-    if (rendered.error === 'VALIDATION_ERROR') {
+    if (rendered.error === ERROR_CODES.VALIDATION_ERROR) {
       // The body is never logged: it is client data, and the issue paths say what was wrong.
       this.logger.warn(
         {
@@ -118,7 +195,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         },
         'Request validation failed',
       );
-    } else if (rendered.statusCode >= 500) {
+    } else if (rendered.statusCode >= HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(
         { err: exception, requestId: req.id ?? null },
         'Unhandled error',

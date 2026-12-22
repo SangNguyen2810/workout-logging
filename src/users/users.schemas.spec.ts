@@ -101,3 +101,77 @@ describe('userIdParamsSchema', () => {
     );
   });
 });
+
+describe('user messages', () => {
+  it.each([
+    [
+      'a body that is not an object',
+      createUserSchema,
+      [],
+      '',
+      'Request body must be a JSON object',
+    ],
+    ['a missing id', createUserSchema, {}, 'id', 'id is required'],
+    ['a numeric id', createUserSchema, { id: 5 }, 'id', 'id must be a string'],
+    [
+      'a null name',
+      createUserSchema,
+      { id: 'u1', name: null },
+      'name',
+      'name must be a string',
+    ],
+    [
+      'a blank name',
+      createUserSchema,
+      { id: 'u1', name: ' ' },
+      'name',
+      'name must not be blank',
+    ],
+    [
+      'a zero-width name',
+      createUserSchema,
+      { id: 'u1', name: '\u200B\u200B' },
+      'name',
+      'name must not be blank',
+    ],
+    [
+      'a NUL in name',
+      createUserSchema,
+      { id: 'u1', name: 'A\u0000B' },
+      'name',
+      'name must not contain control characters or invalid Unicode',
+    ],
+    [
+      'an overlong name',
+      createUserSchema,
+      { id: 'u1', name: 'x'.repeat(101) },
+      'name',
+      'name must be at most 100 characters',
+    ],
+    [
+      'a numeric timezone',
+      createUserSchema,
+      { id: 'u1', timezone: 7 },
+      'timezone',
+      'timezone must be a string',
+    ],
+    [
+      'an update body that is not an object',
+      updateUserSchema,
+      'x',
+      '',
+      'Request body must be a JSON object',
+    ],
+    [
+      'an empty update',
+      updateUserSchema,
+      {},
+      '',
+      'Provide name or timezone to update',
+    ],
+  ])('explains %s', (_name, schema, body, path, message) => {
+    expect(issues(schema, body)).toEqual([
+      expect.objectContaining({ path, message }),
+    ]);
+  });
+});

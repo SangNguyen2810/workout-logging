@@ -3,6 +3,8 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
+  HttpStatus,
   Inject,
   Param,
   Post,
@@ -42,6 +44,7 @@ export class WorkoutsController {
   }
 
   @Get()
+  @HttpCode(HttpStatus.OK)
   async history(
     @Param(userIdPipe) params: { userId: string },
     @Query() query: unknown,
@@ -53,6 +56,7 @@ export class WorkoutsController {
   }
 
   @Post()
+  @HttpCode(HttpStatus.CREATED)
   async log(
     @Param(userIdPipe) params: { userId: string },
     @Headers() headers: unknown,

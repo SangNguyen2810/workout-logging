@@ -119,7 +119,7 @@ There is no server timezone setting. Every day calculation uses the client's own
 
 ## API reference
 
-- Every success response puts its payload under `data`, with `message` beside it on endpoints that have one. `/health` keeps the standard health check shape.
+- Every success response puts its payload under `data`, with `message` beside it on endpoints that have one. `/health` keeps the standard health check shape: `200` when the database is up, `503` in the same shape when it is down.
 - Every instant is UTC ISO 8601 ending in `Z`. Every `date`, `from`, `to`, `compareFrom` and `compareTo` is a local `YYYY-MM-DD` day in the client's timezone. Day ranges are inclusive.
 - Weights always come with their unit. Output is rounded to 2 decimals. Storage is not rounded.
 - Every response carries an `x-request-id` header. Send your own `x-request-id` to have it used in logs and errors.
@@ -134,7 +134,7 @@ The examples below are real responses, formatted for reading. They were recorded
 | `GET /users/:userId` | Read a client. `200` or `404`. |
 | `PATCH /users/:userId` | Change `name` and/or `timezone` (at least one). `200` or `404`. |
 
-Fields: `id` is required, 1–64 characters of `A-Z a-z 0-9 _ -`. `name` is optional, 1–100 characters after trimming. `timezone` is optional, an IANA name such as `Asia/Ho_Chi_Minh` (the default) or `Europe/Berlin`. Raw offsets like `+07:00` are rejected. Clients can't be deleted.
+Fields: `id` is required, 1–64 characters of `A-Z a-z 0-9 _ -`. `name` is optional, a text field of 1–100 characters (see [Errors](#errors)). `timezone` is optional, an IANA name such as `Asia/Ho_Chi_Minh` (the default) or `Europe/Berlin`. Raw offsets like `+07:00` are rejected. Clients can't be deleted.
 
 ```json
 POST /users  {"id":"client-42","name":"Lan Nguyen","timezone":"Asia/Ho_Chi_Minh"}
@@ -174,10 +174,10 @@ Changing a client's timezone changes which local day every past and future worko
 | --- | --- |
 | `entries` | 1–100 entries. One entry is one exercise at one moment. |
 | `performedAt` | Strict UTC: `YYYY-MM-DDTHH:mm:ss[.SSS]Z`. Offsets are rejected. Not before `2000-01-01T00:00:00Z`, at most 5 minutes in the future. |
-| `exerciseName` | 1–100 characters. Matched case- and space-insensitively, aliases included (`barbell squat` is `Squat`). An unknown name is accepted as a new exercise with no muscle groups. |
+| `exerciseName` | A text field of 1–100 characters (see [Errors](#errors)). Matched case- and space-insensitively, aliases included (`barbell squat` is `Squat`). An unknown name is accepted as a new exercise with no muscle groups. |
 | `sets` | 1–50 sets, numbered in the order sent. |
 | `reps` | Integer, 1–1000. |
-| `weight` | 0 up to the equivalent of 1000 kg. 0 is a bodyweight set. |
+| `weight` | 0 up to the equivalent of 1000 kg, at most 1 decimal place (`102.5` is valid, `102.25` is not). 0 is a bodyweight set. |
 | `unit` | `kg` or `lb`. Sets in one entry may mix units. The weight is stored exactly as entered. |
 
 **Sending the day.** A workout's day isn't sent. It is derived from `performedAt` and the client's timezone. A client that has a real time sends that moment in UTC. A client that only has a day (a date picker) sends **local noon of that day, in UTC**. For Ho Chi Minh City (UTC+7), 17 December becomes `2026-12-17T05:00:00Z`. Noon keeps the entry on the same day even if the client later moves up to 12 hours away.
@@ -366,7 +366,7 @@ Every error has one shape:
   "message": "Request validation failed",
   "details": [
     { "path": "entries[0].performedAt", "code": "custom", "message": "performedAt must be a UTC timestamp like 2026-12-16T23:00:00Z" },
-    { "path": "entries[0].sets[0].reps", "code": "too_small", "message": "Too small: expected number to be >=1" },
+    { "path": "entries[0].sets[0].reps", "code": "too_small", "message": "reps must be a whole number from 1 to 1000" },
     { "path": "entries[0].sets[0].unit", "code": "invalid_value", "message": "Unit must be one of: kg, lb" }
   ],
   "requestId": "b937cd1d-1cdd-4e71-861a-458c67589882"
@@ -375,11 +375,16 @@ Every error has one shape:
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 400 | `VALIDATION_ERROR` | Any invalid field, query or header: an unsupported unit, an unknown muscle group, an invalid timezone, a non-UTC, future or pre-2000 `performedAt`, malformed JSON, a bad cursor or one from other filters, an invalid `Idempotency-Key`. `details` lists every problem. |
+| 400 | `VALIDATION_ERROR` | Any invalid field, query or header: an unsupported unit, an unknown muscle group, an invalid timezone, a non-UTC, future or pre-2000 `performedAt`, invalid text, a query parameter given twice, malformed JSON or a body that isn't a JSON object, a body that can't be decompressed, a bad cursor or one from other filters, an invalid `Idempotency-Key`. `details` lists every problem. |
 | 404 | `NOT_FOUND` | Unknown client on any `/users/:userId/...` route, or an unknown route. |
 | 409 | `CONFLICT` | Creating a client whose id exists. Reusing an `Idempotency-Key` with a different body. |
 | 413 | `PAYLOAD_TOO_LARGE` | Body over 1 MB. |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | A body in a charset other than UTF-8, or a `Content-Encoding` other than `gzip`, `deflate`, `br` or `identity`. |
 | 500 | `INTERNAL_ERROR` | Unexpected failure. No internals are returned. The full error is logged with the request id. |
+
+Each `details` message names the field and the rule it broke, for example `entries is required`, `limit must be a whole number from 1 to 100` or `exercise must be given only once`. All messages are defined in [`src/common/api-messages.ts`](src/common/api-messages.ts).
+
+**Text fields.** `name`, `exerciseName` and the `exercise` and `search` filters are trimmed and must contain at least one visible character: whitespace or zero-width characters alone count as blank. Control characters (including NUL) and invalid Unicode are rejected with `<field> must not contain control characters or invalid Unicode`.
 
 Rejected requests are logged as one `warn` line (`validation_failed`) with the request id, route and each issue's path and code. Request bodies are never logged.
 
@@ -535,8 +540,8 @@ npm run load:test   # k6 smoke test against the running service (needs k6; see L
   - idempotency body hashing;
   - instant → local day in several timezones;
   - this month vs last month, including January and month-length edges;
-  - every validation rule;
-  - the error shape.
+  - every validation rule, with its exact message;
+  - the error shape, every body parser error, and Postgres invalid-text errors answered as `400`.
 - **Integration tests** start the real app against a fresh Postgres container and call each endpoint over HTTP:
   - client create, read and update, `404` and `409`;
   - unknown clients on every route;
@@ -547,4 +552,6 @@ npm run load:test   # k6 smoke test against the running service (needs k6; see L
   - empty results, and the record comparison;
   - concurrent logging that creates the same exercises;
   - idempotent replays: byte-identical body, `409` on a different body, concurrent requests with one key, per-client scope;
-  - catalog sync, the `data` envelope and the error shape.
+  - catalog sync, the `data` envelope and the error shape;
+  - NUL in every text input answered as `400`, unsupported charsets and encodings as `415`;
+  - `/health` returning `200`, and `503` when the database is unreachable.

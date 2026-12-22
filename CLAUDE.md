@@ -22,6 +22,7 @@ These are decided. Build on them. Don't re-propose the alternatives unless asked
 - **Muscle groups.** A `muscle_groups (code, name)` lookup table plus an `exercise_muscle_groups` join table, synced at startup from `config/exercises.json` under an advisory lock. An unknown `muscleGroup` filter returns 400 with the valid list. `GET /muscle-groups` lists them. `GET /exercises` lists only exercises from the config file (`in_catalog`).
 - **Idempotent logging.** `POST /users/:userId/workouts` takes an optional `Idempotency-Key` header, stored per user in `idempotency_keys` with a hash of the body. A repeat replays the first response; the same key with a different body is `409`.
 - **Response envelope.** Every success response puts its payload under `data`, with `message` beside it where the endpoint has one.
+- **Errors and messages.** Every error code and client-facing message comes from `src/common/api-messages.ts`; status numbers use `HttpStatus`; every route declares `@HttpCode`. Every validation rule has its own message naming the field. Text inputs use `textField` (`src/common/fields.ts`). `/health` answers `503` in the Terminus shape when the database is down.
 
 ## Conventions
 

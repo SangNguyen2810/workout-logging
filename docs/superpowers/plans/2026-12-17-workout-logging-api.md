@@ -52,6 +52,8 @@ src/
   app.module.ts
   config/env.schema.ts            Zod env schema + validate()
   common/
+    api-messages.ts               ERROR_CODES and MESSAGES: every error code and client-facing message
+    fields.ts                     shared field schemas: textField, unitField, isoDateField, type messages
     clock.ts                      Clock interface (now, today(tz)), CLOCK token, SystemClock
     dates.ts                      local-day helpers, timezone validation, instant → local day
     errors.ts                     AppError, ValidationError, NotFoundError, ConflictError
@@ -306,7 +308,7 @@ expect(new SystemClock().today('Asia/Ho_Chi_Minh')).toBe('2026-12-18');
 **Interfaces:**
 - Produces: `class AppError extends Error { constructor(statusCode: number, code: string, message: string, details?: ErrorDetail[]) }`; `type ErrorDetail = { path: string; code: string; message: string }`; `class ValidationError extends AppError` (400, `VALIDATION_ERROR`, message `Request validation failed`); `class NotFoundError extends AppError` (404, `NOT_FOUND`, e.g. `User not found`); `class ConflictError extends AppError` (409, `CONFLICT`).
 - Produces: `class ZodValidationPipe implements PipeTransform` constructed with a `ZodType`; returns parsed data; on failure throws `ValidationError` with one detail per Zod issue. `path` is formatted like `entries[2].sets[0].weight` (numeric segments as `[n]`).
-- Produces: `AllExceptionsFilter` mapping: `AppError` → its own fields; Nest `HttpException` 404 → `NOT_FOUND`; Express body parser `entity.parse.failed` → 400 `VALIDATION_ERROR` "Malformed JSON body"; `entity.too.large` → 413 `PAYLOAD_TOO_LARGE` (Nest's Express adapter wraps these in an `HttpException` with the parser error as `cause`, so the filter checks `cause.type` too); anything else → 500 `INTERNAL_ERROR` "Internal server error" (logs the error with stack at `error`). `requestId` comes from `req.id`. For every `VALIDATION_ERROR` (including malformed JSON) it logs one `warn` line: `{ event: 'validation_failed', requestId, userId: req.params.userId ?? null, method, route: req.route?.path ?? req.path, issues: details.map(({ path, code }) => ({ path, code })) }`. The body is never logged.
+- Produces: `AllExceptionsFilter` mapping: `AppError` → its own fields; Nest `HttpException` 404 → `NOT_FOUND`; Express body parser `entity.parse.failed` → 400 `VALIDATION_ERROR` "Malformed JSON body"; `entity.too.large` → 413 `PAYLOAD_TOO_LARGE` (Nest's Express adapter wraps these in an `HttpException` with the parser error as `cause`, so the filter checks `cause.type` too); the other body parser errors per Task 17; anything else → 500 `INTERNAL_ERROR` "Internal server error" (logs the error with stack at `error`). `requestId` comes from `req.id`. For every `VALIDATION_ERROR` (including malformed JSON) it logs one `warn` line: `{ event: 'validation_failed', requestId, userId: req.params.userId ?? null, method, route: req.route?.path ?? req.path, issues: details.map(({ path, code }) => ({ path, code })) }`. The body is never logged.
 - Produces: `cursorFilterKey(f: { exercise?: string; muscleGroup?: string; from?: IsoDate; to?: IsoDate }): string` (the first 16 hex characters of SHA-256 over the filters as JSON with sorted keys, absent filters omitted); `encodeCursor(c: { performedAt: Date; id: number }, filterKey: string): string` (base64url JSON, instant as ISO `Z` string, key as `f`) and `decodeCursor(s: string, filterKey: string): { performedAt: Date; id: number }`, which throws `ValidationError` with path `cursor` for anything malformed (bad base64, bad JSON, an instant `parseUtcInstant` rejects, non-positive or non-integer id) and, with message `cursor does not match the current filters`, when `f` differs from `filterKey`.
 
 - [x] **Step 1: Write the failing tests:**
@@ -470,7 +472,7 @@ it('returns 404 for an unknown user', async () => {
 
 **Interfaces:**
 - Consumes: `UNIT_CODES`, `isValidIsoDate`, `parseUtcInstant`, `buildMuscleGroupFilter`, `Clock` (the future check takes `now` as a parameter).
-- Produces: `buildLogWorkoutsSchema(now: Date)` → `{ entries: Array<{ performedAt: Date; exerciseName: string; sets: Array<{ reps: number; weight: number; unit: Unit }> }> }` with limits from spec §6.5: entries 1–100, `exerciseName` trimmed 1–100 characters, sets 1–50, reps integer 1–1000, weight finite ≥ 0, weight converted to kg ≤ 1000, `performedAt` accepted by `parseUtcInstant` (message `performedAt must be a UTC timestamp like 2026-12-16T23:00:00Z`) ≥ `2000-01-01T00:00:00Z` (message `performedAt must be on or after 2000-01-01`) and ≤ `now + 5 minutes` (message `performedAt cannot be in the future`); `buildHistoryQuerySchema(getMuscleGroupCodes: () => readonly string[])` → `{ exercise?: string (1–100); muscleGroup?: string (a known code); from?: IsoDate; to?: IsoDate; unit?: Unit; limit: number (1–100, default 20, coerced); cursor?: string }`, with a refinement that `from ≤ to` when both are present (path `to`). Unknown keys are rejected (`.strict()`).
+- Produces: `buildLogWorkoutsSchema(now: Date)` → `{ entries: Array<{ performedAt: Date; exerciseName: string; sets: Array<{ reps: number; weight: number; unit: Unit }> }> }` with limits from spec §6.5: entries 1–100, `exerciseName` a text field (Task 17) of 1–100 characters, sets 1–50, reps integer 1–1000, weight finite ≥ 0 with at most 1 decimal place, weight converted to kg ≤ 1000, `performedAt` accepted by `parseUtcInstant` (message `performedAt must be a UTC timestamp like 2026-12-16T23:00:00Z`) ≥ `2000-01-01T00:00:00Z` (message `performedAt must be on or after 2000-01-01`) and ≤ `now + 5 minutes` (message `performedAt cannot be in the future`); `buildHistoryQuerySchema(getMuscleGroupCodes: () => readonly string[])` → `{ exercise?: string (1–100); muscleGroup?: string (a known code); from?: IsoDate; to?: IsoDate; unit?: Unit; limit: number (1–100, default 20, coerced); cursor?: string }`, with a refinement that `from ≤ to` when both are present (path `to`). Unknown keys are rejected (`.strict()`).
 - The unsupported unit message lists the valid units from the registry: `Unit must be one of: kg, lb`.
 - Produces: `idempotencyKeySchema`, `z.object({ 'idempotency-key': … })` over the request headers (other headers ignored), the value optional and matching `/^[\x21-\x7E]{1,255}$/`, so errors have path `idempotency-key`.
 - Produces: pure `toKg`/`fromKg` exported from `src/units/unit-converter.ts` (the class delegates to them), so the schema checks the kg-equivalent limit without naming unit factors.
@@ -775,3 +777,26 @@ it('supports custom ranges with an explicit comparison', ...);
 - [x] **Step 2:** Run every job's commands locally and lint the workflow with actionlint.
 - [ ] **Step 3:** Push a branch, open a pull request and confirm every job passes on GitHub.
 - [ ] **Step 4:** Ask, then commit: `[Feat] Add CI/CD workflow with GHCR publishing`.
+
+### Task 17: API messages and error boundaries
+
+Added after an audit of every error path, from the HTTP layer down to Postgres. Spec §6.5 (`/health`) and §6.6 describe the result.
+
+**Files:**
+- Create: `src/common/api-messages.ts`, `src/common/fields.ts`, `src/common/fields.spec.ts`, `src/exercises/exercises.schemas.spec.ts`, `test/health.e2e-spec.ts`
+- Modify: `src/common/errors.ts`, `src/common/all-exceptions.filter.ts`, `src/database/pg-errors.ts`, every controller (`@HttpCode`), every request schema, `src/exercises/muscle-group-filter.ts`, `src/health/health.controller.ts`, `src/health/database.health.ts`, the services that return messages, and the matching unit and e2e specs
+
+**Interfaces:**
+- Produces: `ERROR_CODES` (`VALIDATION_ERROR`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`, `INTERNAL_ERROR`) with `type ErrorCode`, and `MESSAGES` grouped as `common`, `users`, `workouts`, `personalRecords`, `health`, `exercises`. Messages that include values are functions. `AppError.code` is an `ErrorCode`; status numbers use `HttpStatus`.
+- Produces: `textField(field, { max, source })`: trimmed, `min(1)`, `max`, then one issue for control characters or lone surrogates (`<field> must not contain control characters or invalid Unicode`) or, failing that, for no visible character (`<field> must not be blank`). Used for `name`, `exerciseName` and the `exercise` and `search` filters.
+- Produces: `typeError(field, expected, source)` for type issues: `<field> is required`, `<field> must be given only once` (a repeated query parameter), `<field> must be <expected>`; `objectError(message)` for bodies and items that aren't objects; `unitField(source)`; `isoDateField(field)` (`<field> must be a date like 2026-12-17`).
+- Range rules name their bounds: `entries must have 1–100 items`, `reps must be a whole number from 1 to 1000`, `limit must be a whole number from 1 to 100`, `weight must be 0 or more`, `weight must have at most 1 decimal place`. An empty or overlong `cursor` is `cursor is not valid`.
+- Cross-field range checks (`to` after `from`, `compareTo` after `compareFrom`) compare only real days, so a malformed day reports one error.
+- Filter: body parser types `charset.unsupported` and `encoding.unsupported` → 415 `UNSUPPORTED_MEDIA_TYPE`; `request.aborted` and `request.size.invalid` → 400; a parser error with no type and status 400 (failed decompression) → 400 `Request body could not be read`. Other framework `HttpException`s get fixed messages by status, never their own message. Postgres `22021`/`22P05` → 400 `Request contains characters that are not allowed`.
+- `GET /health`: `503` with the Terminus body when a check fails, returned by the controller so it never reaches the exception filter.
+
+- [x] **Step 1:** Move every error code, status number and client-facing message into `api-messages.ts` and `HttpStatus`; add `@HttpCode` to every route. Existing tests pass unchanged.
+- [x] **Step 2:** Write failing tests: every schema rule with its exact message (unit), every body parser error type and the Postgres backstop (filter unit), NUL in each of the five text inputs, `415` for charset and encoding, an undecompressible body, a non-object body, weight decimals, invisible names, the false range error, and `/health` `200` and `503` (e2e).
+- [x] **Step 3:** Implement `fields.ts`, the schema changes, the filter changes and the health controller until they pass.
+- [x] **Step 4:** Run `npm run lint && npm run build && npm test && npm run test:e2e` → all pass.
+- [ ] **Step 5:** Ask, then commit.

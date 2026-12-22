@@ -1,15 +1,17 @@
 import { z } from 'zod';
+import { MESSAGES } from '../common/api-messages.js';
+import { isValidIsoDate } from '../common/dates.js';
+import { isoDateField, textField, unitField } from '../common/fields.js';
 import { BASE_UNIT } from '../units/units.registry.js';
-import { isoDateSchema, unitSchema } from '../workouts/workouts.schemas.js';
 
 export const prQuerySchema = z
   .strictObject({
-    exercise: z.string().trim().min(1).max(100),
-    unit: unitSchema.default(BASE_UNIT),
-    from: isoDateSchema.optional(),
-    to: isoDateSchema.optional(),
-    compareFrom: isoDateSchema.optional(),
-    compareTo: isoDateSchema.optional(),
+    exercise: textField('exercise', { max: 100, source: 'query' }),
+    unit: unitField('query').default(BASE_UNIT),
+    from: isoDateField('from').optional(),
+    to: isoDateField('to').optional(),
+    compareFrom: isoDateField('compareFrom').optional(),
+    compareTo: isoDateField('compareTo').optional(),
   })
   .superRefine((q, ctx) => {
     const pair = (start: 'from' | 'compareFrom', end: 'to' | 'compareTo') => {
@@ -18,19 +20,26 @@ export const prQuerySchema = z
         ctx.addIssue({
           code: 'custom',
           path: [end],
-          message: `${start} and ${end} must be given together`,
+          message: MESSAGES.personalRecords.GIVEN_TOGETHER(start, end),
         });
       } else if (a === undefined && b !== undefined) {
         ctx.addIssue({
           code: 'custom',
           path: [start],
-          message: `${start} and ${end} must be given together`,
+          message: MESSAGES.personalRecords.GIVEN_TOGETHER(start, end),
         });
-      } else if (a !== undefined && b !== undefined && a > b) {
+      } else if (
+        // Only compares real days; a malformed one already has its own error.
+        a !== undefined &&
+        b !== undefined &&
+        isValidIsoDate(a) &&
+        isValidIsoDate(b) &&
+        a > b
+      ) {
         ctx.addIssue({
           code: 'custom',
           path: [end],
-          message: `${end} must be on or after ${start}`,
+          message: MESSAGES.personalRecords.END_BEFORE_START(start, end),
         });
       }
     };
@@ -44,7 +53,7 @@ export const prQuerySchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['compareFrom'],
-        message: 'compareFrom and compareTo can only be given with from and to',
+        message: MESSAGES.personalRecords.COMPARE_NEEDS_PERIOD,
       });
     }
   });
