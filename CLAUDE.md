@@ -6,7 +6,7 @@ Backend for a fitness coaching platform: clients log workouts, coaches browse hi
 
 Read these before planning, coding or reviewing. If they disagree with anything else, they win.
 
-- `docs/engineering/`: decision records (`0001` date and time storage, `0002` `performedAt`, `0003` muscle groups, `0004` idempotent logging).
+- `docs/engineering/`: decision records (`0001` date and time storage, `0002` `performedAt`, `0003` muscle groups, `0004` idempotent logging, `0005` CI/CD, `0006` database timeouts).
 - `docs/superpowers/specs/2026-12-17-workout-logging-api-design.md`: the design spec.
 - `docs/superpowers/plans/2026-12-17-workout-logging-api.md`: the implementation plan, built one task at a time.
 
@@ -23,6 +23,7 @@ These are decided. Build on them. Don't re-propose the alternatives unless asked
 - **Idempotent logging.** `POST /users/:userId/workouts` takes an optional `Idempotency-Key` header, stored per user in `idempotency_keys` with a hash of the body. A repeat replays the first response; the same key with a different body is `409`.
 - **Response envelope.** Every success response puts its payload under `data`, with `message` beside it where the endpoint has one.
 - **Errors and messages.** Every error code and client-facing message comes from `src/common/api-messages.ts`; status numbers use `HttpStatus`; every route declares `@HttpCode`. Every validation rule has its own message naming the field. Text inputs use `textField` (`src/common/fields.ts`). `/health` answers `503` in the Terminus shape when the database is down.
+- **Database timeouts.** Every database wait has a limit (`DB_POOL_MAX`, `DB_STATEMENT_TIMEOUT_MS`, `DB_CONNECTION_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`; client-side `query_timeout` = statement timeout + 1 s). When the database times out or can't be reached, routes answer `503 SERVICE_UNAVAILABLE` with `Retry-After: 5` (`isDatabaseUnavailable` in `src/database/pg-errors.ts`); other database errors stay `500`. Long-running scripts turn the statement timeout off; migrations use their own client. See `0006`.
 
 ## Conventions
 

@@ -9,7 +9,7 @@ Built with NestJS 12 (TypeScript, strict), PostgreSQL 17, Drizzle ORM and Zod 4.
 - **Personal records:** max weight, max volume (weight × reps) and best estimated 1RM. All-time, plus this month vs last month or any two ranges you choose, in kg or lb.
 - **Per-client timezones:** a workout's day is the client's local day, computed from the stored UTC moment.
 
-Contents: [Architecture](#architecture) · [Running locally](#running-locally) · [Configuration](#configuration) · [API reference](#api-reference) · [Data model and indexing](#data-model-and-indexing) · [Timezone strategy](#timezone-strategy) · [Concurrency](#concurrency) · [Performance](#performance) · [Design decisions and trade-offs](#design-decisions-and-trade-offs) · [What would change at scale](#what-would-change-at-scale) · [Testing](#testing)
+Contents: [Architecture](#architecture) · [Running locally](#running-locally) · [Configuration](#configuration) · [API reference](#api-reference) · [Data model and indexing](#data-model-and-indexing) · [Timezone strategy](#timezone-strategy) · [Concurrency](#concurrency) · [Timeouts](#timeouts) · [Performance](#performance) · [Design decisions and trade-offs](#design-decisions-and-trade-offs) · [What would change at scale](#what-would-change-at-scale) · [Testing](#testing)
 
 ## Architecture
 
@@ -36,7 +36,7 @@ flowchart LR
 | `exercises` | The exercise catalog and muscle groups, synced from `config/exercises.json`. `GET /exercises`, `GET /muscle-groups`. |
 | `units` | The unit registry (`kg`, `lb`) and conversion. Adding a unit is one line. |
 | `common` | Validation pipe, shared field rules, every error code and message (`api-messages.ts`), exception filter, request ids, cursors, date helpers, `Clock`. |
-| `database` | Drizzle schema, connection pool, migrations. |
+| `database` | Drizzle schema, connection pool and its timeouts, migrations. |
 | `health` | `GET /health` with a database check: `200` when up, `503` when the database is unreachable. |
 
 Services depend on injected collaborators (repositories, `UnitConverter`, `ExerciseCatalogService`, `Clock`), so unit tests run with fakes and no database. Startup order in the container: run migrations (under an advisory lock), sync the catalog, then accept requests.
@@ -112,10 +112,14 @@ The environment is validated at startup. An invalid value stops the service with
 | `PORT` | `3000` | HTTP port. |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
 | `EXERCISE_CATALOG_PATH` | `config/exercises.json` | Exercise catalog and muscle groups, synced at startup. |
+| `DB_POOL_MAX` | `10` | Most database connections the service opens (1–100). |
+| `DB_STATEMENT_TIMEOUT_MS` | `5000` | Longest a query may run before PostgreSQL cancels it. The client stops waiting 1 s later. `0` turns both off. |
+| `DB_CONNECTION_TIMEOUT_MS` | `3000` | Longest a request waits for a free connection, or for a new one to open. `0` waits without limit. |
+| `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `10000` | Longest a transaction may sit idle before PostgreSQL ends its session. `0` turns it off. |
 | `NODE_ENV` | `development` | `production` logs JSON lines. Anything else logs human-readable lines. |
 | `SEED_DEMO_USER` | `false` | Read only by the container entrypoint: creates `demo-client` at startup. Compose sets it to `true`. |
 
-There is no server timezone setting. Every day calculation uses the client's own timezone.
+Timeouts accept at most `600000` (10 minutes). There is no server timezone setting. Every day calculation uses the client's own timezone.
 
 ## API reference
 
@@ -381,12 +385,13 @@ Every error has one shape:
 | 413 | `PAYLOAD_TOO_LARGE` | Body over 1 MB. |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | A body in a charset other than UTF-8, or a `Content-Encoding` other than `gzip`, `deflate`, `br` or `identity`. |
 | 500 | `INTERNAL_ERROR` | Unexpected failure. No internals are returned. The full error is logged with the request id. |
+| 503 | `SERVICE_UNAVAILABLE` | The database timed out or can't be reached: a query ran past the statement timeout, no connection was free in time, or the database is down, restarting or out of connections. Sent with `Retry-After: 5`. Safe to retry; a log that failed this way saved nothing. See [Timeouts](#timeouts). |
 
 Each `details` message names the field and the rule it broke, for example `entries is required`, `limit must be a whole number from 1 to 100` or `exercise must be given only once`. All messages are defined in [`src/common/api-messages.ts`](src/common/api-messages.ts).
 
 **Text fields.** `name`, `exerciseName` and the `exercise` and `search` filters are trimmed and must contain at least one visible character: whitespace or zero-width characters alone count as blank. Control characters (including NUL) and invalid Unicode are rejected with `<field> must not contain control characters or invalid Unicode`.
 
-Requests rejected with `400 VALIDATION_ERROR` are logged as one `warn` line (`validation_failed`) with the request id, route and each issue's path and code. Request bodies are never logged. Other client errors (`404`, `409`, `413`, `415`) get only the access log line every request gets. Unexpected failures (`500`) are also logged at `error` with the full error and the request id.
+Requests rejected with `400 VALIDATION_ERROR` are logged as one `warn` line (`validation_failed`) with the request id, route and each issue's path and code. Request bodies are never logged. Other client errors (`404`, `409`, `413`, `415`) get only the access log line every request gets. Unexpected failures (`500`) are also logged at `error` with the full error and the request id. A `503` is logged once at `error` as `database_unavailable`, with the request id and the SQLSTATE or socket code (for example `57014` or `ECONNREFUSED`).
 
 ## Data model and indexing
 
@@ -445,6 +450,21 @@ The reasoning and the options considered are in [0001: date and time storage](do
 - **New clients.** The primary key lets one of two concurrent creates win. The other gets `409`. Concurrent `PATCH`es are last-write-wins.
 - **Retries.** The idempotency key row is the first write of the logging transaction. A concurrent request with the same key waits on the primary key until the first commits, then replays its response. If the first rolls back, the second goes ahead as a new request. See [0004](docs/engineering/0004-idempotent-logging.md).
 - **Startup.** Migrations and the catalog sync each run under a Postgres advisory lock, so several instances can start together.
+
+## Timeouts
+
+Every wait on the database has a limit, so a slow or unreachable database fails a request quickly with `503` instead of holding it and its connection. See [0006](docs/engineering/0006-database-timeouts.md).
+
+| Wait | Limit (default) | What happens |
+| --- | --- | --- |
+| A query running | 5 s, `DB_STATEMENT_TIMEOUT_MS` | PostgreSQL cancels it and releases its locks. |
+| No answer at all (database frozen or cut off) | statement timeout + 1 s | The client gives up. PostgreSQL can't cancel a query when it can't run. |
+| A free connection, or a new one opening | 3 s, `DB_CONNECTION_TIMEOUT_MS` | The request stops waiting. |
+| A transaction left idle | 10 s, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | PostgreSQL ends the session, so a stuck request can't hold locks. |
+
+Each of these, and a database that is down, restarting or out of connections, is answered with `503 SERVICE_UNAVAILABLE` and `Retry-After: 5`. Other database errors stay `500`. With the compose stack, pausing PostgreSQL (`docker compose pause postgres`) gives `503` in about 6 s on open connections and 3 s on new ones. Stopping it gives `503` at once. Both recover on the next request once it is back.
+
+Migrations use their own connection, with no timeout. `npm run seed` and `npm run bench` turn the statement timeout off unless `DB_STATEMENT_TIMEOUT_MS` is set, because seeding runs bulk inserts and `VACUUM`. With several instances, keep instances × `DB_POOL_MAX` under PostgreSQL's `max_connections` (100 by default).
 
 ## Performance
 
@@ -506,6 +526,7 @@ Larger decisions have their own records in [docs/engineering/](docs/engineering/
 
 - **Stored all-time records.** The three all-time queries read every set of the exercise for the client (about 2 ms each at ~10,000 sets). For much longer histories, keep a `personal_records` row per client, exercise and metric, updated in the logging transaction. Period records stay computed on read.
 - **Purge idempotency keys.** Keys are kept for now. A scheduled job would delete keys older than 24 hours, the usual retry window.
+- **A connection pooler.** Each instance keeps up to `DB_POOL_MAX` connections. With many instances, PgBouncer in transaction mode in front of PostgreSQL would keep the total under `max_connections`, while each instance keeps its own timeouts.
 - **Read replicas.** History and records are read-heavy and tolerate a little lag. Route them to replicas, and keep logging and the replay check on the primary.
 - **Partition `workout_sets` by a hash of `user_id`.** Every query is per client, so each query touches one partition, and indexes and vacuum stay small.
 - **A catalog admin API.** The exercise list changes through a config file and a restart. An admin endpoint (with the same validation and sync) would let coaches curate it live.
@@ -541,7 +562,8 @@ npm run load:test   # k6 smoke test against the running service (needs k6; see L
   - instant → local day in several timezones;
   - this month vs last month, including January and month-length edges;
   - every validation rule, with its exact message;
-  - the error shape, every body parser error, and Postgres invalid-text errors answered as `400`.
+  - the error shape, every body parser error, and Postgres invalid-text errors answered as `400`;
+  - database settings and their limits, and which database errors count as unavailable, including real errors from the `pg` driver (refused, dropped and timed-out connections).
 - **Integration tests** start the real app against a fresh Postgres container and call each endpoint over HTTP:
   - client create, read and update, `404` and `409`;
   - unknown clients on every route;
@@ -554,4 +576,5 @@ npm run load:test   # k6 smoke test against the running service (needs k6; see L
   - idempotent replays: byte-identical body, `409` on a different body, concurrent requests with one key, per-client scope;
   - catalog sync, the `data` envelope and the error shape;
   - NUL in every text input answered as `400`, unsupported charsets and encodings as `415`;
-  - `/health` returning `200`, and `503` when the database is unreachable.
+  - `/health` returning `200`, and `503` when the database is unreachable;
+  - timeouts on the real database: the session settings on every connection, a query stuck on a lock past the statement timeout, and a used-up pool, each answered `503` with `Retry-After`, then recovering. A log that times out saves nothing.

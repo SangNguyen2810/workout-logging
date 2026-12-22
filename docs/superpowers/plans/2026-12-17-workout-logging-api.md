@@ -62,7 +62,8 @@ src/
     cursor.ts                     encodeCursor / decodeCursor
   database/
     schema.ts                     Drizzle tables
-    database.module.ts            DB provider (DRIZZLE token), pool lifecycle
+    database.module.ts            DB provider (DRIZZLE token), pool config and timeouts, pool lifecycle
+    pg-errors.ts                  SQLSTATE helpers, isDatabaseUnavailable
     migrate.ts                    runs drizzle migrations (used by Docker entrypoint and tests)
   users/
     users.schemas.ts              Zod: create body, update body, userId param
@@ -800,3 +801,26 @@ Added after an audit of every error path, from the HTTP layer down to Postgres. 
 - [x] **Step 3:** Implement `fields.ts`, the schema changes, the filter changes and the health controller until they pass.
 - [x] **Step 4:** Run `npm run lint && npm run build && npm test && npm run test:e2e` → all pass.
 - [ ] **Step 5:** Ask, then commit.
+
+### Task 18: Database timeouts and 503 when the database is unavailable
+
+Added after a review of production readiness found that the pool had no limits: a slow, frozen or unreachable database left requests waiting without end, and normal requests answered `500` when it was down. Decision in [0006](../../engineering/0006-database-timeouts.md); spec §6.6 and §6.9 describe the result.
+
+**Files:**
+- Create: `src/database/pg-errors.spec.ts`, `src/database/pool-config.spec.ts`, `test/database-timeouts.e2e-spec.ts`
+- Modify: `src/config/env.schema.ts`, `src/database/database.module.ts`, `src/database/pg-errors.ts`, `src/common/api-messages.ts`, `src/common/all-exceptions.filter.ts`, `scripts/cli.ts`, `test/support/app.ts`, and the matching unit specs
+
+**Interfaces:**
+- Env: `DB_POOL_MAX` (1–100, default 10), `DB_STATEMENT_TIMEOUT_MS` (5000), `DB_CONNECTION_TIMEOUT_MS` (3000), `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` (10000). Timeouts are whole milliseconds from 0 (off) to 600000.
+- Produces: `poolConfig(config): PoolConfig` with `max`, `connectionTimeoutMillis`, `statement_timeout`, `idle_in_transaction_session_timeout`, and `query_timeout` = statement timeout + `QUERY_TIMEOUT_MARGIN_MS` (1000), or 0 when the statement timeout is 0.
+- Produces: `isDatabaseUnavailable(error): boolean` and `databaseErrorCode(error): string | null`, which follow `cause` chains and `AggregateError`s. Unavailable: SQLSTATEs `57014`, `57P01`–`57P03`, `53300`, `25P03`, class `08`; socket codes such as `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `ENOTFOUND`; and the pg and pg-pool messages `timeout exceeded when trying to connect`, `Connection terminated due to connection timeout`, `Connection terminated unexpectedly`, `Query read timeout`.
+- Produces: `ERROR_CODES.SERVICE_UNAVAILABLE`, `MESSAGES.common.DATABASE_UNAVAILABLE`. The filter answers `503` with `Retry-After: 5` and logs `{ event: 'database_unavailable', requestId, code, err }` at `error`.
+- Scripts: `appContext()` defaults `DB_STATEMENT_TIMEOUT_MS` to `0` and imports `AppModule` after setting its defaults, since the environment is validated on import.
+- Test support: `createTestApp({ env })` overrides `ConfigService` with a validated environment.
+
+- [x] **Step 1:** Write failing tests: env defaults, bounds and `0` (unit); `isDatabaseUnavailable` for each code and wrapper, and for real pg errors from local sockets (unit); the filter's `503`, `Retry-After` and log line, other database errors staying `500` (unit); session settings on the app's connections, a query waiting on a lock past a 200 ms statement timeout, a used-up pool of 1, each `503` then recovering, a timed-out log saving nothing (e2e).
+- [x] **Step 2:** Implement the env schema, `poolConfig`, `isDatabaseUnavailable` and the filter branch until they pass. Confirm the e2e tests fail with `500` without the filter branch.
+- [x] **Step 3:** Probe the compose stack under a scratch project name. Pausing PostgreSQL showed that a query already sent on an open connection waited forever, because PostgreSQL can't apply `statement_timeout` while frozen. Add the client-side `query_timeout` and recognize `Query read timeout`, with a test against the real driver.
+- [x] **Step 4:** Re-probe: paused PostgreSQL → `503` in about 6 s on open connections and 3 s on new ones; stopped → `503` at once; `/health` `503`; invalid env values stop startup naming the key; a 50k seed runs with the statement timeout off.
+- [x] **Step 5:** Run `npm run lint && npm run build && npm test && npm run test:e2e` → all pass.
+- [ ] **Step 6:** Ask, then commit.

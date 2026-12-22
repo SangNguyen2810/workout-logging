@@ -13,3 +13,4 @@ Every doc has these sections: Status, Context, Options, Decision, Consequences. 
 | [0003](0003-muscle-groups.md) | How we store muscle groups | Accepted |
 | [0004](0004-idempotent-logging.md) | Idempotent workout logging | Accepted |
 | [0005](0005-ci-cd.md) | Continuous integration and image publishing | Accepted |
+| [0006](0006-database-timeouts.md) | Database timeouts and answering 503 when the database is unavailable | Accepted |

@@ -116,6 +116,23 @@ The fix had mistakes of its own, all caught before anything was reported as done
 
 Each case has a test: unit tests with the exact message for every rule, and e2e tests for NUL on all five inputs, `415`, an undecompressible body and `/health` `503`. The spec, plan, README and `CLAUDE.md` were updated to match. The lesson is now part of the process: before calling a feature's error handling done, probe every boundary with hostile input against the running app, not only the cases the plan lists.
 
+### 6. The database pool had no timeouts, and the first fix missed a frozen database
+
+**What the AI produced.** The plan's database task asked for "a `pg.Pool` from `DATABASE_URL`", and Claude built exactly that: no pool size, no statement timeout, no limit on waiting for a connection. Nothing failed in tests, because the test database is never slow. I asked Claude to review the whole project against the production-readiness and error-handling criteria. It found that a slow query or a full pool left requests waiting without end, and that normal requests answered `500` when the database was down. Only `/health` answered `503`.
+
+**The first fix was incomplete.** Claude's plan relied on PostgreSQL's `statement_timeout`, a connection timeout and an idle-in-transaction timeout, all mapped to `503`. The e2e tests passed: a real lock wait and a real used-up pool both returned `503`. Then the hostile probe against the compose stack paused the PostgreSQL container. The first request sat for 40 seconds until curl gave up, on a connection that was already open. `statement_timeout` is enforced by the server, and a frozen server enforces nothing. Claude stopped, explained the gap and proposed a change to the approved plan before making it.
+
+**A bug in older code turned up on the way.** The seed script needed the statement timeout off. Claude noticed that setting an env default inside `appContext()` would be ignored: `AppModule` validates the environment when it is imported, and ESM hoists static imports. The script's existing `LOG_LEVEL ??= 'warn'`, written by Claude in the seed task, had never taken effect for the same reason.
+
+**How it was corrected.**
+
+- **Pool settings** from validated env vars: `DB_POOL_MAX`, `DB_STATEMENT_TIMEOUT_MS`, `DB_CONNECTION_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`. Recorded in [0006](docs/engineering/0006-database-timeouts.md).
+- **A client-side `query_timeout`**, 1 s longer than the statement timeout, so a server that can still answer cancels the query first and frees its locks.
+- **`503 SERVICE_UNAVAILABLE` with `Retry-After: 5`** for timeouts and an unreachable database. Every other database error stays `500`.
+- **The script imports `AppModule` after setting its defaults**, which also fixed the `LOG_LEVEL` default.
+
+pg and pg-pool raise some timeout errors with only a message, so the tests produce those errors from the real driver (a refused port, a socket that never answers, a query past `query_timeout`) rather than copying the wording. The e2e tests were seen failing with `500` without the fix. The re-probe showed `503` in about 6 s on open connections and 3 s on new ones with PostgreSQL paused, `503` at once with it stopped, and recovery on the next request. The lesson: a test environment that is never slow can't show missing timeouts. The failure has to be caused for real, by pausing and stopping the actual database.
+
 ## Rejected AI suggestions
 
 ### Muscle groups as an array attribute on `exercises`
