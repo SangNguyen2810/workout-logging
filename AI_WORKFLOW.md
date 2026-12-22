@@ -6,10 +6,19 @@ How AI tools are used to build the workout logging service: which tools, where A
 
 **Claude** (Claude Code in VS Code, Claude Opus model) with the **Superpowers** skill set. Claude works inside the repository: it reads the code and docs, proposes changes, edits files and runs commands. Every design decision, commit and push needs explicit approval first.
 
+**CodeGraph** gives Claude a pre-built index of the code: a local SQLite graph of every symbol, call and file, synced when a session starts and kept up to date by a file watcher. Claude queries it through MCP tools before reading files:
+
+- `codegraph_explore` answers "how does X work" in one call, with the verbatim source of the relevant symbols and the call paths between them (for example, from the history controller through the service to the repository's cursor query).
+- `codegraph_node` returns one symbol or file with its callers and callees.
+- `codegraph_callers` lists every call site, so the blast radius of a change is known before the edit.
+
+Claude doesn't grep and open files one by one to rebuild context in every session. It starts from the index, and reads files only for details the index doesn't cover (docs, config, SQL migrations).
+
 | Area | How AI is used |
 | --- | --- |
 | Architecture | Brainstorming the design spec (`docs/superpowers/specs/`), comparing approaches (data model, timezone strategy, muscle group storage), and writing engineering decision records (`docs/engineering/`) with three options each and their pros and cons. |
 | Planning | Turning the approved spec into a task-by-task implementation plan (`docs/superpowers/plans/`), with interfaces, test cases and verification steps for each task. |
+| Code context | CodeGraph queries before planning, coding or reviewing: which modules a change touches, who calls the function being changed, and how a request flows through the layers. |
 | Coding | Implementing one plan task at a time, test first, against the interfaces the plan defines. |
 | Testing | Writing failing unit and integration tests before each implementation (red → green), and checking edge cases the spec calls out (timezone day boundaries, unit round-trips, cursor walks, concurrent writes). |
 | Debugging | Reproducing a failure and finding its root cause before changing code. |
@@ -49,26 +58,63 @@ I also asked Claude to explain why `performedAt` needs to be stored at all, so t
 
 **How it was corrected.** The decision order was caught when re-reading the diff and fixed straight away. For the test reset, the catalog service got a public `sync()` method, called at startup and by integration suites after each reset, so tests always run against the real catalog. Both fixes are in the committed spec and plan.
 
-### 3. A concurrency bug the first test couldn't catch
-
-**What the AI produced.** The plan created exercises on the fly with `INSERT … ON CONFLICT DO NOTHING`, one name after another in request order. Two requests adding the same new exercises in opposite orders could each lock one row and wait for the other's: a deadlock, returned to the client as a `500`. The first regression test Claude wrote for it passed even without a fix. A single burst of concurrent requests rarely hits the timing window, so the test proved nothing.
-
-**How it was corrected.** A regression test only counts once it has been seen failing. A heavier stress run reproduced the bug: without sorting, 6 of 120 concurrent requests failed with a deadlock. The fix inserts names in sorted order, so every transaction takes its locks in the same order. The test was rewritten to the heavier form and checked both ways: it fails without the sort and passes with it.
-
-### 4. Green tests built on a wrong assumption
-
-Twice, code matched its tests and the plan, yet behaved wrongly once the real app ran, because the tests shared the plan's wrong assumption:
-
-- **The exception filter.** The plan assumed body parser errors reach the filter as raw parser errors. Nest's Express adapter wraps them in an `HttpException`, so malformed JSON came back with the parser's own message instead of "Malformed JSON body", and with `requestId: null`, because the body parser ran before the request id was assigned. The unit tests used the raw form, so they passed. Caught with curl against the built app. Fixed by reading the wrapped `cause` and assigning the request id in middleware ahead of the body parser. The wrapped form was added to the tests.
-- **Replayed responses.** The spec stored the response of an idempotent request as `jsonb`, and the e2e test compared parsed bodies. `jsonb` re-sorts object keys, so a replay carried the same data in a different order, which a client comparing or hashing raw bodies would see as a different response. Caught while capturing real responses for the README. The column is now `json`, and the test compares the raw text. It was checked to fail on `jsonb` first.
-
-**What changed in how I work.** Each task now ends with a check against the running service (curl, `docker compose` from a clean clone), not only the test suite.
-
-### 5. The plan assumed an older framework scaffold
+### 3. The plan assumed an older framework scaffold
 
 **What the AI produced.** The plan expected the NestJS 12 CLI to generate a CommonJS project with Jest and ESLint, as earlier versions did. It actually generates an ESM project with Vitest and oxlint, plus a hosted telemetry module (`@nestjs/observe`) that sends traces to a third-party service.
 
 **How it was corrected.** Caught on the first task, before any feature code. Claude stopped, explained the difference and gave options. I kept Vitest and oxlint, because Jest needs workarounds to load ESM-only Nest packages, and dropped the telemetry module, because the service shouldn't send data to a third party by default. The spec and plan were updated to match.
+
+### 4. Response messages and status codes were scattered as literals
+
+**What the AI produced.** The endpoints were built task by task, and each task wrote its messages and status codes where it needed them. By the end, the API's client-facing text lived in about 15 files:
+
+- `'User not found'` was written twice in the users service.
+- Empty-result messages were sometimes a local constant (`NO_WORKOUTS`, `NO_SETS`) and sometimes inline (`'No exercises found'`).
+- Field validation messages were spread across the users, workouts and personal-records schemas, the cursor helper and the muscle group filter.
+- The error classes and the exception filter mixed `HttpStatus` with bare `400`, `404`, `409` and `413`.
+- No route stated its success status; `201` for creates relied on Nest's defaults.
+
+Each piece worked and was tested, but there was no single list of what clients can receive. Keeping the wording consistent, or reviewing it, meant searching the whole codebase.
+
+**How it was corrected.** I asked Claude to audit the project and make sure every API message and status code had a constant. Claude listed every literal first, then asked which scope to cover and how to lay it out. The result:
+
+- `src/common/api-messages.ts` holds `ERROR_CODES` and `MESSAGES`, grouped by area. Messages that include values (unit list, muscle group codes, PR field pairs) are small functions.
+- Status numbers use Nest's `HttpStatus` everywhere.
+- Every route declares `@HttpCode` explicitly.
+
+The e2e tests kept their literal strings on purpose. They pin the public contract, so an accidental wording change to a constant still fails a test. All unit and e2e tests passed unchanged, which showed the refactor changed no response.
+
+### 5. Error boundaries had gaps that the tests didn't catch
+
+**What the AI produced.** The constants work in item 4 only moved the messages that already existed. It never checked which error paths had no proper handling at all. When I asked for an audit of every error path, Claude probed each validation rule and sent edge-case requests to the real app through the e2e harness. Every gap was in code Claude had written in earlier tasks:
+
+- **NUL in text → 500.** A NUL character (`\u0000`) in an exercise name, a client name, or the history, records or exercise search filters reached Postgres, which can't store NUL in `text`. Five inputs returned `500 Internal server error`.
+- **`/health` → 500 when the database was down.** Terminus throws a `503`, but the exception filter had no mapping for `503`. It returned `500`, dropped the "Database unreachable" detail and logged an "Unhandled error". This contradicted the README, which promised the standard health check shape.
+- **Client mistakes → 500.** A body in another charset, or with an unknown `Content-Encoding`, returned `500` and was logged as a server failure. The filter only knew two of the body parser's error types.
+- **Library text leaked.** A body that failed to decompress returned zlib's own message, `incorrect header check`.
+- **A false second error.** A malformed `from` also reported `to must be on or after from`, because the range check compared the raw strings.
+- **Invisible names accepted.** An exercise name made only of zero-width spaces passed `.trim().min(1)`, and created an exercise with an invisible name.
+- **Generic messages.** About 25 rules returned Zod's wording, such as `Too small: expected string to have >=1 characters`.
+
+Each feature's tests covered the cases listed in the plan. Nobody had asked what else could reach each boundary, so the tests shared the plan's blind spots.
+
+The fix had mistakes of its own, all caught before anything was reported as done:
+
+- The first version of the shared text rule returned "must not be blank" twice for a blank value. The per-rule probe caught it.
+- It used `String.prototype.isWellFormed`, which isn't in the project's TypeScript lib. The typecheck caught it, and a regex replaced it.
+- Narrowing how the filter recognizes body parser errors broke two existing tests. Detection was widened back to the old signal.
+- Claude overwrote the spec's 2026-12-20 revision date while adding the new one. Re-reading the diff caught it.
+
+**How it was corrected.**
+
+- **One text-field rule** (`textField`) for every text input: trimmed, at least one visible character, no control characters or invalid Unicode. Postgres's invalid-text errors are answered with `400` as a backstop.
+- **Health check:** `/health` now returns `503` in the Terminus shape.
+- **Body parser:** the filter maps every body parser error type: `415 UNSUPPORTED_MEDIA_TYPE` for charset and encoding, `400` for the rest. Framework errors get fixed messages, never their own.
+- **Range checks** compare only valid days.
+- **Weights** allow at most 1 decimal place. Claude proposed 2; see "Rejected AI suggestions".
+- **Every rule** has its own message naming the field.
+
+Each case has a test: unit tests with the exact message for every rule, and e2e tests for NUL on all five inputs, `415`, an undecompressible body and `/health` `503`. The spec, plan, README and `CLAUDE.md` were updated to match. The lesson is now part of the process: before calling a feature's error handling done, probe every boundary with hostile input against the running app, not only the cases the plan lists.
 
 ## Rejected AI suggestions
 
@@ -91,37 +137,51 @@ Claude agreed and wrote up the three options (text array, lookup plus join table
 
 **Why I rejected it.** The `UNIQUE (entry_id, set_number)` index already serves that lookup and returns the sets in order. A second index would only add write cost to every logged set. I asked for it to be removed from the schema, the migration and every doc, not just from the code.
 
+### Weights with up to 2 decimal places
+
+**What the AI suggested.** While fixing the error boundaries (item 5), Claude added a decimal limit on `weight` and chose 2 decimal places on its own. It reasoned that responses are already rounded to 2 decimals and that 2 places cover 1.25 kg plates. It flagged the choice only in its summary, after the code, tests and docs were written.
+
+**Why I rejected it.** Logged weights don't have two decimal digits in practice. Plates and dumbbells come in steps of 0.5 kg or 2.5 lb or more, so a total like `102.5` is real and `102.25` is a typo or a client bug. I asked for at most 1 decimal place. `102.25` now returns `400` with `weight must have at most 1 decimal place`. The spec, plan, README and tests were updated to match.
+
 ## Prompting strategy
 
-- **Docs are the context.** The approved design spec, the implementation plan and the engineering docs live in the repository and are what Claude works from. Decisions are written down once and referenced, not re-explained in every prompt.
-- **Rules files.** The repository's own `CLAUDE.md` lists the source-of-truth docs, the settled design decisions and the project conventions, so every new session starts from them. A global `CLAUDE.md` sets the workflow for every task: requirements → plan → implementation → verification → wrap-up, with an approval gate between each step. Persistent memory files hold project rules: the commit message format (`[Type] Short summary`), no AI attribution lines in commits, and docs written as for a real product.
-- **Options with a recommendation, then I decide.** For every open design point Claude gives concrete options, the trade-offs and a recommended default, often as structured multiple-choice questions. I pick, change or reject. When an answer is unclear I ask for an explanation before deciding ("why do we need to store `performedAt`?").
-- **Challenge the output.** I question proposals instead of accepting the first one ("how about `timestamptz` for every date?", "should muscle groups be a separate table?"). Both changed the design for the better.
-- **Decisions become engineering docs.** Each significant decision is written to `docs/engineering/` with the problem, exactly the three best options with pros and cons, the decision and its consequences. Then the spec and plan are updated to match, so they never disagree.
-- **Small, task-sized prompts.** Work goes one plan task or one decision at a time, never "build the whole service". Each task has its own tests and verification and ends with a proposed commit that I approve.
-- **Verification before "done".** Claude must run the checks and show the output before claiming something works. After bulk doc edits, it searches the docs for leftover references to the old design.
-- **A test must be seen failing.** For a bug fix, Claude shows the test failing without the fix before it counts as a regression test (see example 3).
-- **Check the running service, not only the tests.** Each task ends with curl against the built app or a clean `docker compose up`, because tests can share the plan's wrong assumptions (see example 4).
-- **Numbers and facts come from tool output.** Benchmark figures, versions and query plans in docs are copied from what the scripts and the database printed, never written from memory. Every claim in a doc is checked against that output before the doc is called done.
-- **One plan task per approval.** Implementation runs one plan task at a time: Claude reports what changed and how it was verified, and I approve the commit before the next task starts. A deviation from the plan is explained and agreed before it is made.
-- **Nothing outward without approval.** Commits and pushes happen only when I ask. Claude proposes the message, and I review it first.
+Prompting follows the same process for every task, from a one-line fix to a new endpoint. Each stage has a fixed input, a fixed output and an approval gate, so Claude never moves on by itself.
 
-## Notes
+```mermaid
+flowchart LR
+    C[Standing context] --> R[1. Requirements]
+    R -->|criteria approved| D[2. Decide and record]
+    D --> P[3. Plan]
+    P -->|plan approved| I[4. Implement one task]
+    I --> V[5. Verify]
+    V -->|fails| I
+    V -->|passes| A[6. Report and approve]
+    A -->|next task| I
+    A --> L[7. Learn]
+    L -.->|new rules| C
+```
 
-Dated notes added during implementation when AI output needs correcting or a suggestion is rejected.
+**0. Standing context: set once, used by every prompt.** Decisions are written down once and referenced, not re-explained in each prompt.
+- The repository's `CLAUDE.md` lists the source-of-truth docs (design spec, implementation plan, `docs/engineering/`), the settled decisions and the conventions.
+- A global `CLAUDE.md` defines this process and its approval gates for every project.
+- Persistent memory holds project rules: the commit format (`[Type] Short summary`), no AI attribution lines, and docs written as for a real product.
+- CodeGraph holds the code itself, so a session starts with the structure already indexed.
 
-- 2026-12-19/20: Timezone design moved from a local `DATE` to `timestamptz`-only storage with a per-user timezone (see example 1).
-- 2026-12-20: Muscle groups moved from an array attribute to lookup and join tables (see the first rejected suggestion). The catalog test reset was fixed (see example 2).
-- 2026-12-20: Asked for an ERD to explain how the tables relate, the AI built a separate web page instead of adding the diagram to the spec. Replaced with a Mermaid ER diagram under the data model in the design spec, where it is versioned with the schema.
-- 2026-12-20: A review pass over the AI-written spec, plan and engineering docs found defects in earlier AI output. The plan built the `muscleGroup` validation schemas at module init from a catalog that only synced afterwards, so every muscle group filter would have returned 400. Doc 0001 said "we chose D" where only options A–C exist. The PR response wasn't under `data` like every other endpoint. The day-range SQL `($to + 1)` doesn't run on a text parameter. All were fixed. The same review led to idempotency keys ([0004](docs/engineering/0004-idempotent-logging.md)), local noon for date-only entries, a covering PR index, cursors bound to their filters and a curated `/exercises` list.
-- 2026-12-20: The AI-written plan assumed the NestJS 12 CLI generates a CommonJS project with Jest and ESLint. It actually generates an ESM project with Vitest and oxlint, and wires in a hosted telemetry module (`@nestjs/observe`) that sends traces to a third-party service. Caught when scaffolding Task 1. I chose to keep Vitest and oxlint (Jest needs workarounds to load ESM-only Nest packages) and dropped the telemetry module. The spec and plan were updated to match.
-- 2026-12-20: Two defects in the AI-written database layer, caught during Task 2 verification rather than by the tests. The history indexes came out as `DESC NULLS LAST` (drizzle-kit's default for `.desc()`), which doesn't match the `NULLS FIRST` that `ORDER BY … DESC` uses, so the planner could skip them; they are now declared `nullsFirst()`. The `pg` pool had no `error` listener, so stopping Postgres while the app ran crashed the process instead of making `/health` return 503. Fixed with a listener that logs and lets the pool reconnect, then checked by stopping and restarting the database under a running app.
-- 2026-12-20: The AI-written spec listed a separate `(entry_id)` index on `workout_sets` for loading a history page's sets, although the `UNIQUE (entry_id, set_number)` index already serves that query and keeps the sets in order. The extra index only cost write time on every logged set. It was removed from the schema, the migration and the spec.
-- 2026-12-20: Two gaps in the validation helpers the AI specified in the plan, caught by checking edge cases before writing Task 5. The timezone check used only `Intl.DateTimeFormat`, which accepts raw offsets like `+07:00`; Postgres reads that string in `AT TIME ZONE` as UTC-7, so such a user's days would have been shifted by 14 hours. Offsets are now rejected, matching the spec's "IANA name" rule. The UTC timestamp regex allowed `T24:00:00Z`, which `Date.parse` turns into the next midnight; it now accepts only real clock values. Both have tests.
-- 2026-12-20: The exception filter built from the plan passed its unit tests but was wrong against the running app. The plan assumed body parser errors reach the filter raw; Nest's Express adapter wraps them in an `HttpException`, so malformed JSON came back with the parser's own message ("Unexpected end of JSON input") instead of "Malformed JSON body". Those responses also had `requestId: null`, because the body parser runs before the logger assigns the id. Fixed by reading the wrapped `cause`, assigning the request id in middleware ahead of the body parser, and adding the wrapped form to the tests. Checked with curl against the built app.
-- 2026-12-20: The plan had `createTestApp` hand the test container's `DATABASE_URL` to `AppModule` when building the app. That can't work: `ConfigModule.forRoot` validates the environment as soon as `AppModule` is imported, so every e2e test failed at import with "DATABASE_URL: expected string". Fixed with a Vitest setup file that sets the variable before each test file's imports.
-- 2026-12-20: The plan's design for creating exercises on the fly could deadlock. Two requests adding the same new exercises in opposite orders could each lock one row and wait for the other's. The first regression test written for it passed even without the fix, because a single burst of requests rarely hits the timing window, so it proved nothing. A heavier stress run confirmed the bug: without sorting, 6 of 120 concurrent requests failed with a deadlock (500). The fix inserts names in sorted order. The test was rewritten to that heavier form and checked to fail without the fix and pass with it.
-- 2026-12-20: The first draft of `docs/performance.md` had three factual errors in AI-written prose around correct benchmark numbers: the wrong PostgreSQL version (17.7, not 17.12), a claim that `muscleGroup=chest` also matched Push-Up, Chest Fly and Dip (they are in the catalog but not in the seeded data), and "a few dozen index rows per page" where the plans show about 110–125. All three were caught by checking each claim against the container and the `EXPLAIN` output before calling the doc done. Benchmark numbers now come only from the script's own output.
-- 2026-12-20: The spec the AI drafted stored replayed responses as `jsonb`, and the e2e test only compared parsed bodies, so it passed. Capturing real responses for the README showed a replay sends the same data with object keys in a different order, because `jsonb` re-sorts keys. A client that compares raw bodies or hashes them would see two different responses. The column is now `json` (migration `0002`), and the test compares the raw response text. It was checked to fail on `jsonb` first.
-- 2026-12-20: The AI-written k6 request helper built the `x-request-id` header from `__ITER`, which k6 doesn't define in `setup()`. Every profile crashed before sending traffic. `k6 inspect` passed, so this only showed up in a real run against a closed port. The helper now counts requests per VU. In the same task, the running compose image turned out to predate the replay-as-`json` fix. A smoke test against it could have failed the byte-identical replay check for a reason unrelated to the load test, so the image was rebuilt from `HEAD` before any results were taken. Reviewing the finished diff found one more defect. On a fresh database, the 100-entry starting histories that `setup()` logs shared the `POST /users/:userId/workouts` route tag with the scenario's session logs, which would have skewed that route's latency figures. The published `load` run wasn't affected, because its clients already existed. Setup requests now use their own route name, and a run with two new clients confirmed the split.
-- 2026-12-20: While checking the CI smoke job locally, the AI ran `docker compose up --build`, then `docker compose down -v`, without first checking whether a compose stack was already running. One was. The `down -v` stopped it and deleted the `postgres-data` volume, so the local seed data was lost. The CI job itself is safe, because it runs on a fresh runner. Local checks of compose steps now run under their own project name (`docker compose -p <scratch>`), so they never touch the development stack.
+**1. Requirements: nothing vague goes forward.** I give the goal in a sentence or two. Claude gathers context first (the docs, then CodeGraph for the code), then lists every assumption it would otherwise make. For each open point it offers concrete options with the trade-offs and a recommended default, usually as multiple-choice questions. I pick, change or challenge them ("how about `timestamptz` for every date?", "should muscle groups be a separate table?"), and ask for explanations when an answer is unclear ("why do we need to store `performedAt`?"). The stage ends with "Done when…" acceptance criteria that I confirm. Every later stage is checked against them.
+
+**2. Decide and record.** A significant decision becomes an engineering doc in `docs/engineering/`: the problem, exactly the three best options with pros and cons, the decision and its consequences. The spec and plan are then updated to match, so they never disagree.
+
+**3. Plan.** Claude writes the overview (approach, trade-offs, affected files, risks) and then the ordered steps, each with how it will be verified. Work is cut into task-sized pieces, never "build the whole service". Nothing is edited until I approve the plan.
+
+**4. Implement one task.** Claude implements exactly the approved task, test first. For a bug fix, the regression test has to be seen failing without the fix before it counts. If the plan turns out to be wrong, Claude stops and explains the deviation, and I agree to it before it is made.
+
+**5. Verify: evidence, not claims.**
+- Claude runs lint, build, unit and integration tests and reads the output before saying anything works.
+- Each task also ends with a check against the running service: curl against the built app or a clean `docker compose up`, because tests can share the plan's wrong assumptions.
+- Numbers in docs (benchmarks, versions, query plans) are copied from tool output, never written from memory.
+- After bulk doc edits, Claude searches for leftover references to the old design.
+- Each acceptance criterion is marked met, with its evidence, or not met.
+
+**6. Report and approve.** Claude reports what changed and how it was verified, then proposes a commit message. Commits and pushes happen only when I approve them, one task at a time.
+
+**7. Learn: corrections become rules.** When output is wrong, the fix isn't only in the code. The lesson becomes a rule in `CLAUDE.md` or in memory, so the next session starts from it. The cases worth explaining are written up in this file.
