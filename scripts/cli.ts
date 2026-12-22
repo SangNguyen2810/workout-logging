@@ -1,5 +1,4 @@
 import { NestFactory } from '@nestjs/core';
-import { AppModule } from '../src/app.module.js';
 
 /** `--name=value` arguments with defaults. */
 export function args<T extends Record<string, string>>(defaults: T): T {
@@ -11,9 +10,15 @@ export function args<T extends Record<string, string>>(defaults: T): T {
   return out as T;
 }
 
-/** The service's own modules without the HTTP server. Startup syncs the exercise catalog. */
+/**
+ * The service's own modules without the HTTP server. Startup syncs the exercise catalog. Seeding runs
+ * bulk inserts and VACUUM, so the statement timeout is off unless set. AppModule validates the
+ * environment when it is imported, so it is imported after these defaults are set.
+ */
 export async function appContext() {
   process.env.LOG_LEVEL ??= 'warn';
+  process.env.DB_STATEMENT_TIMEOUT_MS ??= '0';
+  const { AppModule } = await import('../src/app.module.js');
   return NestFactory.createApplicationContext(AppModule, {
     logger: ['error', 'warn'],
   });

@@ -10,6 +10,8 @@ import { PinoLogger } from 'nestjs-pino';
 import { ERROR_CODES, MESSAGES, type ErrorCode } from './api-messages.js';
 import {
   CHARACTER_NOT_IN_REPERTOIRE,
+  databaseErrorCode,
+  isDatabaseUnavailable,
   pgErrorCode,
   UNTRANSLATABLE_CHARACTER,
 } from '../database/pg-errors.js';
@@ -99,6 +101,16 @@ const INTERNAL = fixedError(
   MESSAGES.common.INTERNAL_ERROR,
 );
 
+/** A database timeout or outage: temporary, so clients are told to retry rather than shown a 500. */
+const DATABASE_UNAVAILABLE = fixedError(
+  HttpStatus.SERVICE_UNAVAILABLE,
+  ERROR_CODES.SERVICE_UNAVAILABLE,
+  MESSAGES.common.DATABASE_UNAVAILABLE,
+);
+
+/** Seconds a client should wait before retrying a `503`, sent as `Retry-After`. */
+const RETRY_AFTER_SECONDS = 5;
+
 /** Text Postgres cannot store or convert. Validation rejects it first; this is the backstop. */
 const INVALID_TEXT_SQLSTATES = new Set([
   CHARACTER_NOT_IN_REPERTOIRE,
@@ -168,6 +180,7 @@ function render(exception: unknown): Rendered {
       ERROR_CODES.VALIDATION_ERROR,
       MESSAGES.common.INVALID_TEXT,
     );
+  if (isDatabaseUnavailable(exception)) return DATABASE_UNAVAILABLE;
   return INTERNAL;
 }
 
@@ -195,6 +208,17 @@ export class AllExceptionsFilter implements ExceptionFilter {
         },
         'Request validation failed',
       );
+    } else if (rendered.error === ERROR_CODES.SERVICE_UNAVAILABLE) {
+      this.logger.error(
+        {
+          event: 'database_unavailable',
+          requestId: req.id ?? null,
+          code: databaseErrorCode(exception),
+          err: exception,
+        },
+        'Database unavailable',
+      );
+      res.setHeader('Retry-After', String(RETRY_AFTER_SECONDS));
     } else if (rendered.statusCode >= HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(
         { err: exception, requestId: req.id ?? null },

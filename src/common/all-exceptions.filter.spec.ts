@@ -11,7 +11,11 @@ import { ConflictError, NotFoundError, ValidationError } from './errors.js';
 
 function run(exception: unknown, reqOverrides: Record<string, unknown> = {}) {
   const logger = { warn: vi.fn(), error: vi.fn() };
-  const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+  const res = {
+    status: vi.fn().mockReturnThis(),
+    json: vi.fn(),
+    setHeader: vi.fn(),
+  };
   const req = {
     id: 'req-1',
     method: 'POST',
@@ -31,6 +35,10 @@ function run(exception: unknown, reqOverrides: Record<string, unknown> = {}) {
   return {
     status: res.status.mock.calls[0][0] as number,
     body: res.json.mock.calls[0][0] as Record<string, unknown>,
+    headers: Object.fromEntries(res.setHeader.mock.calls) as Record<
+      string,
+      string
+    >,
     logger,
   };
 }
@@ -262,5 +270,60 @@ describe('AllExceptionsFilter', () => {
       expect.objectContaining({ err: boom, requestId: 'req-1' }),
       expect.any(String),
     );
+  });
+
+  describe('database unavailable', () => {
+    const timeout = new Error('Failed query: select 1', {
+      cause: Object.assign(
+        new Error('canceling statement due to statement timeout'),
+        { code: '57014' },
+      ),
+    });
+
+    it('answers 503 with Retry-After and no driver text', () => {
+      const { status, body, headers } = run(timeout);
+      expect(status).toBe(503);
+      expect(headers).toEqual({ 'Retry-After': '5' });
+      expect(body).toEqual({
+        statusCode: 503,
+        error: 'SERVICE_UNAVAILABLE',
+        message: 'The service is temporarily unavailable. Retry shortly',
+        details: [],
+        requestId: 'req-1',
+      });
+      expect(JSON.stringify(body)).not.toMatch(/statement|select/);
+    });
+
+    it('logs one database_unavailable error line with the code', () => {
+      const { logger } = run(timeout);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(logger.error).toHaveBeenCalledWith(
+        {
+          event: 'database_unavailable',
+          requestId: 'req-1',
+          code: '57014',
+          err: timeout,
+        },
+        'Database unavailable',
+      );
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('answers 503 when the pool has no free connection in time', () => {
+      const { status, body } = run(
+        new Error('timeout exceeded when trying to connect'),
+      );
+      expect(status).toBe(503);
+      expect(body.error).toBe('SERVICE_UNAVAILABLE');
+    });
+
+    it('keeps other database errors at 500 without Retry-After', () => {
+      const unique = new Error('Failed query', {
+        cause: Object.assign(new Error('duplicate key'), { code: '23505' }),
+      });
+      const { status, headers } = run(unique);
+      expect(status).toBe(500);
+      expect(headers).toEqual({});
+    });
   });
 });

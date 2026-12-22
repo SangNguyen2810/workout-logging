@@ -10,6 +10,7 @@ export const ERROR_CODES = {
   PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
   UNSUPPORTED_MEDIA_TYPE: 'UNSUPPORTED_MEDIA_TYPE',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
+  SERVICE_UNAVAILABLE: 'SERVICE_UNAVAILABLE',
 } as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];
@@ -31,6 +32,8 @@ export const MESSAGES = {
     INVALID_TEXT: 'Request contains characters that are not allowed',
     ROUTE_NOT_FOUND: 'Route not found',
     INTERNAL_ERROR: 'Internal server error',
+    DATABASE_UNAVAILABLE:
+      'The service is temporarily unavailable. Retry shortly',
     BODY_NOT_OBJECT: 'Request body must be a JSON object',
     ITEM_NOT_OBJECT: (item: string) => `Each ${item} must be an object`,
     REQUIRED: (field: string) => `${field} is required`,
